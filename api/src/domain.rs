@@ -1,5 +1,6 @@
 use bson::DateTime;
 use bson::oid::ObjectId;
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +200,16 @@ impl Org {
             .and_then(|d| d.get_bool("location_tracking_enabled").ok())
             .unwrap_or(false)
     }
+
+    /// Read `Org.settings.attendance.enabled`, defaulting to `false` so Orgs
+    /// that run their own HR system never see the feature unasked.
+    pub fn attendance_enabled(&self) -> bool {
+        self.settings
+            .get_document("attendance")
+            .ok()
+            .and_then(|d| d.get_bool("enabled").ok())
+            .unwrap_or(false)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -373,6 +384,14 @@ pub struct AppUser {
     pub last_login_at: Option<DateTime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by_dashboard_user_id: Option<ObjectId>,
+    /// First local date attendance is evaluated for. Absent means "since the
+    /// account was created", which is wrong for accounts created ahead of or
+    /// after the actual hire date, hence the override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attendance_from: Option<NaiveDate>,
+    /// Last local date attendance is evaluated for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attendance_until: Option<NaiveDate>,
     pub created_at: DateTime,
     pub updated_at: DateTime,
 }
@@ -559,6 +578,118 @@ pub struct LocationPing {
     /// idempotent across re-runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_source_id: Option<ObjectId>,
+}
+
+// --- Attendance ---
+
+/// Minute of the local day, exchanged and stored as `"HH:MM"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct HourMinute(u16);
+
+impl HourMinute {
+    pub fn minutes(self) -> i64 {
+        i64::from(self.0)
+    }
+}
+
+impl std::str::FromStr for HourMinute {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let invalid = || format!("invalid time '{raw}', expected HH:MM");
+        let bytes = raw.as_bytes();
+        if bytes.len() != 5
+            || bytes[2] != b':'
+            || ![0, 1, 3, 4].iter().all(|&i| bytes[i].is_ascii_digit())
+        {
+            return Err(invalid());
+        }
+        let hour: u16 = raw[..2].parse().map_err(|_| invalid())?;
+        let minute: u16 = raw[3..].parse().map_err(|_| invalid())?;
+        if hour > 23 || minute > 59 {
+            return Err(invalid());
+        }
+        Ok(Self(hour * 60 + minute))
+    }
+}
+
+impl std::fmt::Display for HourMinute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:02}:{:02}", self.0 / 60, self.0 % 60)
+    }
+}
+
+impl Serialize for HourMinute {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for HourMinute {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// Where lateness is counted from once the grace period is exceeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LateCountFrom {
+    #[default]
+    Start,
+    GraceEnd,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixedSchedule {
+    /// ISO weekdays, Monday = 1.
+    pub weekdays: Vec<u8>,
+    pub start: HourMinute,
+    pub end: HourMinute,
+    #[serde(default)]
+    pub break_start: Option<HourMinute>,
+    #[serde(default)]
+    pub break_end: Option<HourMinute>,
+    pub late_grace_minutes: u16,
+    pub late_count_from: LateCountFrom,
+    /// How long before `start` the previous day's shift stops being open.
+    pub early_clock_in_minutes: u16,
+}
+
+/// One effective-dated schedule. `app_user_id = None` targets the whole Org.
+/// `schedule = None` is only meaningful for an AppUser and returns them to
+/// the Org default from that date on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkScheduleVersion {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub org_id: ObjectId,
+    pub app_user_id: Option<ObjectId>,
+    pub effective_from: NaiveDate,
+    pub schedule: Option<FixedSchedule>,
+    pub updated_at: DateTime,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CalendarDayKind {
+    DayOff,
+    Workday,
+}
+
+/// Org-specific exception to the schedule's weekdays.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrgCalendarDay {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub org_id: ObjectId,
+    pub date: NaiveDate,
+    pub kind: CalendarDayKind,
+    #[serde(default)]
+    pub name: Option<String>,
+    pub updated_at: DateTime,
 }
 
 // --- Org API tokens ---

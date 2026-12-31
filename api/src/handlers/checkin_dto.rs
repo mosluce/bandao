@@ -198,12 +198,20 @@ pub struct UpdateOrgSettingsRequest {
     pub timezone: Option<String>,
     #[serde(default)]
     pub location_tracking_enabled: Option<bool>,
+    #[serde(default)]
+    pub attendance_enabled: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct OrgSettingsDto {
     pub timezone: String,
     pub checkin: OrgCheckinSettingsDto,
+    pub attendance: OrgAttendanceDto,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OrgAttendanceDto {
+    pub enabled: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -219,6 +227,9 @@ impl OrgSettingsDto {
             checkin: OrgCheckinSettingsDto {
                 transfer_enabled: org.checkin_transfer_enabled(),
                 location_tracking_enabled: org.checkin_location_tracking_enabled(),
+            },
+            attendance: OrgAttendanceDto {
+                enabled: org.attendance_enabled(),
             },
         }
     }

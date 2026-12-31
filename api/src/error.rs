@@ -102,6 +102,9 @@ pub enum ApiError {
     /// `location_tracking_enabled = false`. Whole batch rejected.
     #[error("location tracking is disabled for this org")]
     LocationTrackingDisabled,
+    /// `/attendance/*` was called while `settings.attendance.enabled` is off.
+    #[error("attendance is disabled for this org")]
+    AttendanceDisabled,
     /// Export endpoint's `from` / `to` query violates one of:
     /// both required, `to >= from`, span ≤ 90 days, `from ≥ now - 90 days`.
     #[error("invalid time range")]
@@ -212,6 +215,7 @@ impl ApiError {
             ApiError::LocationTrackingDisabled => {
                 (StatusCode::FORBIDDEN, "LOCATION_TRACKING_DISABLED")
             }
+            ApiError::AttendanceDisabled => (StatusCode::FORBIDDEN, "ATTENDANCE_DISABLED"),
             ApiError::InvalidRange => (StatusCode::BAD_REQUEST, "INVALID_RANGE"),
             ApiError::InvalidBatch => (StatusCode::BAD_REQUEST, "INVALID_BATCH"),
             ApiError::JoinRequestPending => (StatusCode::CONFLICT, "JOIN_REQUEST_PENDING"),

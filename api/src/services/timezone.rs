@@ -521,6 +521,18 @@ mod tests {
         assert!(is_valid_iana("Etc/UTC"));
     }
 
+    /// Attendance converts with `chrono-tz`; a name accepted here but unknown
+    /// there would only fail once an admin opened the sheet.
+    #[test]
+    fn every_accepted_name_is_convertible() {
+        let unresolved: Vec<_> = PRIMARY_NAMES
+            .iter()
+            .chain(BACKWARD_ALIASES)
+            .filter(|name| name.parse::<chrono_tz::Tz>().is_err())
+            .collect();
+        assert!(unresolved.is_empty(), "{unresolved:?}");
+    }
+
     #[test]
     fn rejects_garbage() {
         assert!(!is_valid_iana("Mars/Olympus"));

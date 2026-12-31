@@ -62,6 +62,7 @@ pub struct OrgDto {
     pub owner_id: String,
     pub timezone: String,
     pub checkin: OrgCheckinDto,
+    pub attendance: crate::handlers::checkin_dto::OrgAttendanceDto,
     pub auth_source: crate::domain::OrgAuthSource,
     /// External-auth configuration WITHOUT the connection password. Present only
     /// when the Org has an `external_auth` config stored.
@@ -147,6 +148,9 @@ impl OrgDto {
             checkin: OrgCheckinDto {
                 transfer_enabled: org.checkin_transfer_enabled(),
                 location_tracking_enabled: org.checkin_location_tracking_enabled(),
+            },
+            attendance: crate::handlers::checkin_dto::OrgAttendanceDto {
+                enabled: org.attendance_enabled(),
             },
             auth_source: org.auth_source(),
             external_auth: if include_external_auth {
