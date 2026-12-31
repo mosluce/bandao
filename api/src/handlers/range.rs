@@ -18,14 +18,9 @@ use crate::handlers::app_checkin::parse_rfc3339;
 /// Cap on the `to - from` span of a single ranged query.
 ///
 /// This is NOT a retention floor: `from` may reach arbitrarily far back.
-/// The floor that used to exist was written hand-in-hand with
-/// `location_pings`' old 90-day TTL (querying past it was pointless when
-/// nothing that old could survive). The TTL is gone, and
-/// imported pings and events are routinely older than 90 days — a floor
-/// would make that data permanently unreachable through every read surface
-/// despite being safely stored. The span cap stays
-/// because it bounds one query's result size, which is a real concern
-/// independent of retention.
+/// Location pings are deleted after 90 days, but checkin events share this
+/// validation and are kept far longer, so a floor would make them unreachable.
+/// The span cap only bounds one query's result size.
 const RANGE_MAX_DAYS: i64 = 90;
 const MILLIS_PER_DAY: i64 = 24 * 3600 * 1000;
 

@@ -26,6 +26,13 @@ use crate::domain::{
 };
 use crate::error::ApiResult;
 
+/// `/privacy` promises that location pings are deleted after this long.
+pub const LOCATION_PING_RETENTION: Duration = Duration::from_secs(90 * 24 * 3600);
+
+/// Keep this name: releases without the TTL drop it at startup, so rolling
+/// back to one of them also stops the deletion.
+const LOCATION_PING_TTL_INDEX: &str = "location_pings_ttl";
+
 pub use app_sessions::AppSessionRepository;
 pub use app_users::{AppUserInsertError, AppUserRepository, SyncUpsertOutcome};
 pub use checkin_events::CheckinEventRepository;
@@ -467,12 +474,8 @@ impl Db {
             )
             .await?;
 
-        // location_pings: per-AppUser pagination, per-Org export. No TTL —
-        // see `location-tracking` spec's "Location pings are persisted with
-        // dual timestamps" requirement: retention was previously a 90-day
-        // TTL on `occurred_at_server`, removed so legacy-imported path data
-        // isn't deleted on arrival.
-        // Retention is unbounded pending a future rotation mechanism.
+        // location_pings: per-AppUser pagination, per-Org export, and the
+        // retention TTL below.
         let location_pings: Collection<LocationPing> = self.database.collection("location_pings");
         location_pings
             .create_index(
@@ -498,14 +501,7 @@ impl Db {
                     .build(),
             )
             .await?;
-        // Drop the old 90-day TTL index from deployments that predate this
-        // change — `create_index` alone won't remove an index that's no
-        // longer declared here. `IndexNotFound` is the common case on fresh
-        // databases; log and continue (same pattern as
-        // `dashboard_users_org_id` above).
-        if let Err(err) = location_pings.drop_index("location_pings_ttl").await {
-            tracing::debug!(?err, "location_pings_ttl drop_index ignored");
-        }
+        ensure_location_ping_ttl(&location_pings).await?;
         // Same purpose as the matching index on `checkin_events` above.
         location_pings
             .create_index(
@@ -602,4 +598,37 @@ impl Db {
 
         Ok(())
     }
+}
+
+/// Create the TTL index, first replacing one whose definition differs:
+/// MongoDB rejects a second definition under the same name, which would stop
+/// the API from starting.
+async fn ensure_location_ping_ttl(pings: &Collection<LocationPing>) -> ApiResult<()> {
+    let keys = doc! { "occurred_at_client": 1 };
+    let mut indexes = pings.list_indexes().await?;
+    let mut outdated = false;
+    while indexes.advance().await? {
+        let index = indexes.deserialize_current()?;
+        let options = index.options.unwrap_or_default();
+        if options.name.as_deref() == Some(LOCATION_PING_TTL_INDEX) {
+            outdated = index.keys != keys || options.expire_after != Some(LOCATION_PING_RETENTION);
+        }
+    }
+    if outdated {
+        pings.drop_index(LOCATION_PING_TTL_INDEX).await?;
+    }
+    pings
+        .create_index(
+            IndexModel::builder()
+                .keys(keys)
+                .options(
+                    IndexOptions::builder()
+                        .expire_after(LOCATION_PING_RETENTION)
+                        .name(LOCATION_PING_TTL_INDEX.to_string())
+                        .build(),
+                )
+                .build(),
+        )
+        .await?;
+    Ok(())
 }
