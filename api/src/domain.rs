@@ -491,11 +491,10 @@ pub struct LocationPing {
     /// 68% confidence). May be absent if the OS didn't supply one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accuracy_meters: Option<f64>,
-    /// AppUser-supplied wall time at the moment the OS callback fired.
+    /// AppUser-supplied wall time at the moment the OS callback fired. The
+    /// ping is deleted `db::LOCATION_PING_RETENTION` after it.
     pub occurred_at_client: DateTime,
-    /// Server-side wall time on receipt. No TTL index runs against this
-    /// collection (see `location-tracking` spec) — retention is unbounded
-    /// pending a future rotation mechanism.
+    /// Server-side wall time on receipt.
     pub occurred_at_server: DateTime,
     /// The legacy source document's `_id` when this ping was imported rather
     /// than submitted live. Backs the partial unique index that makes imports
