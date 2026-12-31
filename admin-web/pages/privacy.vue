@@ -8,7 +8,7 @@ definePageMeta({ layout: false })
 // Bump LAST_UPDATED_AT only when the policy text actually changes — NOT
 // on routine redeploys. The date should reflect when the policy itself
 // was edited, not the bundle build time.
-const LAST_UPDATED_AT = '2026-05-07'
+const LAST_UPDATED_AT = '2026-12-31'
 const PLATFORM_CONTACT_EMAIL = 'support@ccmos.tw'
 </script>
 
@@ -45,6 +45,9 @@ const PLATFORM_CONTACT_EMAIL = 'support@ccmos.tw'
             <span class="font-medium">出勤事件</span>：您於 班到 App 提交的打卡事件（上班、下班、轉出、轉入），含按下按鈕當下的座標、可選的 GPS 精度，以及由本平台自動執行的反向地理編碼結果（如「信義區 · 忠孝東路五段」這類包含區域與街道的名稱）。本平台僅收集到街道層級，不包含巷弄與門牌號碼。
           </li>
           <li>
+            <span class="font-medium">出勤統計</span>：若您所屬組織開啟「出勤表」功能，本平台會依您的打卡紀錄，以及組織設定的上下班時間、休假日與您的出勤起訖日，計算每日與每月的工時、遲到、早退、班外時間、缺下班卡與無打卡紀錄，供組織的 admin 查看與匯出。統計於查詢時即時計算，本平台不另外保存計算結果。
+          </li>
+          <li>
             <span class="font-medium">位置軌跡</span>：若您所屬組織開啟「定位追蹤」功能，工作期間您的裝置會每分鐘記錄一次位置（同時須移動超過 100 公尺才會儲存），用以協助雇主了解現場狀況。下班後不再記錄。
           </li>
           <li>
@@ -66,6 +69,7 @@ const PLATFORM_CONTACT_EMAIL = 'support@ccmos.tw'
         <ul class="list-disc list-outside pl-6 space-y-2 text-sm text-slate-700">
           <li>履行《勞動基準法》第 30 條第 5 項所定的雇主出勤紀錄義務。</li>
           <li>協助您所屬組織確認員工的工作現場、現場安全與糾紛佐證。</li>
+          <li>協助您所屬組織彙整每月出勤情形。</li>
           <li>維持帳號安全、防止濫用、進行系統運維與故障排除。</li>
         </ul>
       </section>

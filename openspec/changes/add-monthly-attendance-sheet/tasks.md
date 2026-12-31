@@ -38,6 +38,6 @@
 
 - [x] 5.1 Run `cargo fmt --check`, `cargo clippy --all-targets`, and `cargo test`
 - [x] 5.2 Run admin-web `pnpm typecheck`, `pnpm test`, and `pnpm build`
-- [ ] 5.3 Review whether `/privacy` needs to mention attendance summaries; update it if so
+- [x] 5.3 Review whether `/privacy` needs to mention attendance summaries; update it if so
 - [x] 5.4 Browser smoke on wide and narrow viewports: enable, configure, view a month, and export
 - [ ] 5.5 Compare one real month against a manually prepared sheet with the user
