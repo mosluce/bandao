@@ -6,6 +6,7 @@ on:
     paths:
       - 'admin-web/**'
       - '.github/workflows/admin-web.yml'
+      - '.github/scripts/wait-for-api-image.sh'
   pull_request:
 
 # Serialize runs on main so an older commit cannot retag `main` after a newer
@@ -74,7 +75,9 @@ jobs:
     needs: check
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
+      actions: read
       contents: read
       packages: write
     env:
@@ -90,6 +93,11 @@ jobs:
             --label "org.opencontainers.image.revision=${{ github.sha }}" \
             -t "$IMAGE:${{ github.sha }}" -t "$IMAGE:main" \
             --build-arg NUXT_PUBLIC_API_BASE_URL=https://bandao-api.ccmos.tw
+      # Built first so the image is ready the moment the api is.
+      - name: Wait for the api image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/wait-for-api-image.sh
       - name: Push
         run: |
           docker push "$IMAGE:${{ github.sha }}"
