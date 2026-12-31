@@ -1,0 +1,20 @@
+[Unit]
+Description=bandao Mongo backup to R2
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/bandao-backup.env
+ExecStart=/usr/local/bin/bandao-backup.sh
+# Pipe stdout+stderr to journald in addition to logger() inside the script.
+StandardOutput=journal
+StandardError=journal
+# Hardening — backup process needs read on Mongo wire + outbound HTTPS.
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+ReadWritePaths=/tmp
+# ProtectHome hides /root/.docker from the docker CLI.
+Environment=DOCKER_CONFIG=/tmp/.docker

@@ -1,0 +1,54 @@
+{
+  "@@locale": "en",
+  "appTitle": "Bandao",
+  "loginTitle": "Sign in",
+  "loginOrgCodeLabel": "Org code",
+  "loginUsernameLabel": "Username",
+  "loginPasswordLabel": "Password",
+  "loginSubmit": "Sign in",
+  "errorInvalidCredentials": "Wrong account, password, or org code",
+  "errorInvalidPassword": "Current password is incorrect",
+  "errorNetwork": "Connection failed. Check your network.",
+  "errorGeneric": "Something went wrong",
+  "forceChangeTitle": "Change your password",
+  "forceChangeCurrentPasswordLabel": "Current password",
+  "forceChangeNewPasswordLabel": "New password",
+  "forceChangeNewPasswordHint": "At least 8 characters",
+  "forceChangeSubmit": "Change password",
+  "homeLogout": "Sign out",
+  "homeStubTitle": "Not implemented",
+  "homeStubSubtitle": "Checkin status will appear here.",
+  "devMenuTitle": "Server",
+  "devMenuCurrentLabel": "Current effective URL",
+  "devMenuInputLabel": "Override base URL",
+  "devMenuSave": "Save",
+  "devMenuClear": "Clear",
+  "devMenuApiPrefix": "API",
+  "serverConfigTitle": "Server settings",
+  "serverConfigEntry": "Server settings",
+  "serverConfigHelper": "Enter your self-hosted https URL, or leave blank for the official default",
+  "serverConfigPrivacyHelper": "Enter your self-hosted https URL, or leave blank for the official default",
+  "serverConfigResetDefault": "Reset to default",
+  "serverConfigHttpsRequired": "URL must start with https://",
+  "serverConnectionOfficial": "Connected to: official default",
+  "serverConnectionCustom": "Connected to: {host} (custom)",
+  "splashRetry": "Retry",
+  "splashLogout": "Sign out",
+  "splashNetworkMessage": "Could not reach the server. Please retry.",
+  "sessionNotPersistedNotice": "Could not save your sign-in. You will need to log in again next time you open the app.",
+  "@sessionNotPersistedNotice": {
+    "description": "Shown after a login whose bearer token could not be persisted to the platform keystore."
+  },
+  "checkinLabelTitle": "Location",
+  "@checkinLabelTitle": {
+    "description": "Check-in location label field."
+  },
+  "checkinLabelHint": "Type or pick a location",
+  "@checkinLabelHint": {
+    "description": "Check-in location label field."
+  },
+  "labelRequired": "Enter a location first",
+  "@labelRequired": {
+    "description": "Check-in location label field."
+  }
+}

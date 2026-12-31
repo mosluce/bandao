@@ -1,0 +1,53 @@
+#!/bin/bash
+# Fails when text contains a customer term. The terms live outside this public
+# repository, because the list itself names the customers.
+#   scan diff <git diff/log args>   added lines and file names
+#   scan message <file>             a commit message
+set -uo pipefail
+
+terms="$(git config --path bandao.customerTerms || echo "$HOME/.config/bandao/customer-terms.txt")"
+patterns="$(mktemp)" || exit 1
+input="$(mktemp)" || exit 1
+trap 'rm -f "$patterns" "$input"' EXIT
+
+grep -vE '^[[:space:]]*(#|$)' "$terms" > "$patterns" 2>/dev/null
+if [ ! -s "$patterns" ]; then
+    echo "BLOCKED: no customer terms in $terms, so nothing can be checked." >&2
+    echo "Add one extended regex per line. See AGENTS.md." >&2
+    exit 1
+fi
+
+mode="$1"; shift
+case "$mode" in
+diff)
+    # Emits "file:line<TAB>text" so matches can be located without printing them.
+    git -c core.quotePath=false "$@" --no-color --no-ext-diff --no-textconv --diff-filter=d -U0 \
+        --src-prefix=a/ --dst-prefix=b/ -- . \
+        ':(exclude,glob)**/*.lock' ':(exclude,glob)**/*-lock.*' |
+        LC_ALL=C awk '
+            /^diff --git / { hdr = 1; f = $0; sub(/^.* b\//, "", f); print f ":0\t" f; next }
+            hdr && /^\+\+\+ / { next }
+            /^@@ / { hdr = 0; split($3, a, ","); n = substr(a[1], 2) + 0; next }
+            !hdr && /^\+/ { print f ":" n "\t" substr($0, 2); n++ }
+        ' > "$input" || { echo "BLOCKED: could not read the changes." >&2; exit 1; }
+    ;;
+message)
+    awk '{ print "commit message:" NR "\t" $0 }' "$1" > "$input" || exit 1
+    ;;
+*) echo "unknown mode: $mode" >&2; exit 1 ;;
+esac
+
+# Match the text column only, then report locations. grep exits 2 on a bad
+# pattern; that must block, not look like "no match".
+matches="$(cut -f2- "$input" | grep -aniE -f "$patterns")"
+if [ $? -gt 1 ]; then
+    echo "BLOCKED: invalid pattern in $terms." >&2
+    exit 1
+fi
+hits="$(printf '%s' "$matches" | cut -d: -f1)"
+[ -z "$hits" ] && exit 0
+echo "BLOCKED: customer information found at:" >&2
+printf '%s\n' "$hits" | while read -r n; do sed -n "${n}p" "$input" | cut -f1; done |
+    sort -u | sed 's/^/  /' >&2
+echo "Replace it with a placeholder. Do not bypass this with --no-verify." >&2
+exit 1

@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily bandao Mongo backup
+Requires=bandao-backup.service
+
+[Timer]
+# Explicit zone: the production host runs in UTC, where a bare 03:30 would
+# land at 11:30 in Taipei, in the middle of the working day.
+OnCalendar=*-*-* 03:30:00 Asia/Taipei
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target

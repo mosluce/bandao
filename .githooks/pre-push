@@ -1,0 +1,18 @@
+#!/bin/bash
+# Rebase and cherry-pick skip pre-commit, so check every commit being published.
+set -uo pipefail
+scan="$(dirname "$0")/scan"
+zero='^0+$'
+msg="$(mktemp)" || exit 1
+trap 'rm -f "$msg"' EXIT
+while read -r _ local_sha _ remote_sha; do
+    [[ $local_sha =~ $zero ]] && continue
+    range=("$local_sha" --not "--remotes=$1")
+    git cat-file -e "$remote_sha^{commit}" 2>/dev/null && range+=("$remote_sha")
+    git log --format=%B "${range[@]}" > "$msg" || exit 1
+    "$scan" message "$msg" || exit 1
+    commits="$(git rev-list "${range[@]}")" || exit 1
+    for c in $commits; do
+        "$scan" diff show -m --format= "$c" || { echo "in commit $c" >&2; exit 1; }
+    done
+done

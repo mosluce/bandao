@@ -1,0 +1,86 @@
+# Production stack. Installed to /opt/bandao by install.sh; run it through
+# bandao-deploy, which supplies images.env. See DEPLOY.md.
+name: bandao
+
+x-defaults: &defaults
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  mongo:
+    <<: *defaults
+    # Not 8.x: its tcmalloc crashes on kernels >= 6.19 (SERVER-121912), and
+    # this host runs 7.0. Check that before bumping the major version.
+    image: mongo:7.0.50
+    container_name: bandao-mongo
+    command: ["--wiredTigerCacheSizeGB", "0.5"]
+    env_file: [mongo.env]
+    # Loopback only. Docker-published ports bypass ufw, so dropping the
+    # 127.0.0.1 prefix would put the database on the public internet.
+    ports: ["127.0.0.1:27017:27017"]
+    volumes:
+      - mongo_data:/data/db
+      - ./mongo-init.js:/docker-entrypoint-initdb.d/10-users.js:ro
+    networks: [data]
+    mem_limit: 1536m
+    cpus: 1.0
+    healthcheck:
+      # Over TCP on the container's hostname: during first-run init mongod
+      # listens on loopback only, so this stays unhealthy until users exist.
+      test: ["CMD-SHELL", "mongosh --quiet --host $$HOSTNAME --eval 'quit(db.adminCommand({ping:1}).ok ? 0 : 1)'"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+      start_interval: 3s
+
+  api:
+    <<: *defaults
+    image: ${API_IMAGE:?run through bandao-deploy}
+    env_file: [api.env]
+    depends_on:
+      mongo: { condition: service_healthy }
+    networks: [data, edge]
+    mem_limit: 512m
+    cpus: 1.0
+    healthcheck:
+      # The image carries no curl; bash's /dev/tcp avoids adding one.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"status\":\"ok\"' <&3"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 2s
+
+  admin-web:
+    <<: *defaults
+    image: ${ADMIN_WEB_IMAGE:?run through bandao-deploy}
+    networks: [edge]
+    mem_limit: 128m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+      start_interval: 2s
+
+  cloudflared:
+    <<: *defaults
+    image: cloudflare/cloudflared:2026.12.2
+    command: ["tunnel", "--no-autoupdate", "--protocol", "http2", "run"]
+    env_file: [tunnel.env]
+    networks: [edge]
+    mem_limit: 128m
+    cpus: 0.5
+
+networks:
+  data:
+  edge:
+
+volumes:
+  mongo_data:
