@@ -2,6 +2,7 @@ pub mod app_auth;
 pub mod app_checkin;
 pub mod app_dto;
 pub mod app_users;
+pub mod attendance;
 pub mod auth;
 pub mod checkin;
 pub mod checkin_dto;
@@ -18,7 +19,7 @@ pub mod users;
 use axum::Json;
 use axum::Router;
 use axum::middleware as axum_middleware;
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use serde_json::{Value, json};
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -123,6 +124,25 @@ pub fn router(state: AppState) -> Router {
             "/checkin/users/{id}/locations/export",
             get(location_tracking::export_locations),
         )
+        // Attendance — admin-only and gated on the Org's feature toggle, both
+        // enforced inside the handlers.
+        .route(
+            "/attendance/schedules",
+            get(attendance::list_schedules).put(attendance::upsert_schedule),
+        )
+        .route(
+            "/attendance/schedules/{id}",
+            delete(attendance::delete_schedule),
+        )
+        .route("/attendance/calendar", get(attendance::list_calendar))
+        .route(
+            "/attendance/calendar/{date}",
+            put(attendance::upsert_calendar_day).delete(attendance::delete_calendar_day),
+        )
+        .route("/attendance/users", get(attendance::list_users))
+        .route("/attendance/users/{id}", patch(attendance::update_user))
+        .route("/attendance/sheet", get(attendance::sheet))
+        .route("/attendance/sheet/export", get(attendance::export_sheet))
         // Org API tokens (machine-to-machine credentials) — admin manages
         // them via a logged-in dashboard session, same as any other
         // org-scoped admin surface. The tokens themselves authenticate a
@@ -205,6 +225,7 @@ fn build_cors(state: &AppState) -> CorsLayer {
         .allow_methods([
             Method::GET,
             Method::POST,
+            Method::PUT,
             Method::PATCH,
             Method::DELETE,
             Method::OPTIONS,

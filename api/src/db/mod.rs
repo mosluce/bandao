@@ -8,10 +8,12 @@ pub mod dashboard_users;
 pub mod join_requests;
 pub mod location_pings;
 pub mod org_api_tokens;
+pub mod org_calendar_days;
 pub mod orgs;
 pub mod password_reset_tokens;
 pub mod removed_memberships;
 pub mod slug_reservations;
+pub mod work_schedules;
 
 use std::time::Duration;
 
@@ -21,8 +23,8 @@ use mongodb::{Client, Collection, Database, IndexModel};
 
 use crate::domain::{
     AppSession, AppUser, CheckinEvent, CheckinUserStatus, DashboardSession, DashboardUser,
-    JoinRequest, LocationPing, Membership, Org, OrgApiToken, OrgSlugReservation,
-    PasswordResetToken, RemovedMembership,
+    JoinRequest, LocationPing, Membership, Org, OrgApiToken, OrgCalendarDay, OrgSlugReservation,
+    PasswordResetToken, RemovedMembership, WorkScheduleVersion,
 };
 use crate::error::ApiResult;
 
@@ -43,10 +45,12 @@ pub use dashboard_users::DashboardUserRepository;
 pub use join_requests::{JoinRequestInsertError, JoinRequestRepository};
 pub use location_pings::{InsertManyOutcome, LOCATION_PING_BATCH_MAX, LocationPingRepository};
 pub use org_api_tokens::OrgApiTokenRepository;
+pub use org_calendar_days::OrgCalendarDayRepository;
 pub use orgs::OrgRepository;
 pub use password_reset_tokens::PasswordResetTokenRepository;
 pub use removed_memberships::RemovedMembershipRepository;
 pub use slug_reservations::{OrgSlugReservationRepository, ReservationInsertError};
+pub use work_schedules::WorkScheduleRepository;
 
 #[derive(Clone)]
 pub struct Db {
@@ -65,6 +69,8 @@ pub struct Db {
     pub join_requests: JoinRequestRepository,
     pub org_api_tokens: OrgApiTokenRepository,
     pub password_reset_tokens: PasswordResetTokenRepository,
+    pub work_schedules: WorkScheduleRepository,
+    pub org_calendar_days: OrgCalendarDayRepository,
 }
 
 impl Db {
@@ -118,6 +124,12 @@ impl Db {
             ),
             password_reset_tokens: PasswordResetTokenRepository::new(
                 database.collection::<PasswordResetToken>("password_reset_tokens"),
+            ),
+            work_schedules: WorkScheduleRepository::new(
+                database.collection::<WorkScheduleVersion>("work_schedules"),
+            ),
+            org_calendar_days: OrgCalendarDayRepository::new(
+                database.collection::<OrgCalendarDay>("org_calendar_days"),
             ),
             database,
         })
@@ -590,6 +602,41 @@ impl Db {
                         IndexOptions::builder()
                             .expire_after(Duration::from_secs(0))
                             .name("password_reset_tokens_ttl".to_string())
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await?;
+
+        // work_schedules: one version per target and effective date. Org-wide
+        // versions store an explicit null `app_user_id`, which Mongo treats as
+        // an ordinary value for uniqueness.
+        let work_schedules: Collection<WorkScheduleVersion> =
+            self.database.collection("work_schedules");
+        work_schedules
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "org_id": 1, "app_user_id": 1, "effective_from": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .unique(true)
+                            .name("work_schedules_target_effective_unique".to_string())
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await?;
+
+        let org_calendar_days: Collection<OrgCalendarDay> =
+            self.database.collection("org_calendar_days");
+        org_calendar_days
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "org_id": 1, "date": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .unique(true)
+                            .name("org_calendar_days_org_date_unique".to_string())
                             .build(),
                     )
                     .build(),

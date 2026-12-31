@@ -1,5 +1,6 @@
 use bson::oid::ObjectId;
 use bson::{DateTime, doc};
+use chrono::NaiveDate;
 use mongodb::Collection;
 use mongodb::error::{ErrorKind, WriteFailure};
 
@@ -69,6 +70,8 @@ impl AppUserRepository {
             locked_until: None,
             last_login_at: None,
             created_by_dashboard_user_id: Some(created_by_dashboard_user_id),
+            attendance_from: None,
+            attendance_until: None,
             created_at: now,
             updated_at: now,
         };
@@ -131,6 +134,8 @@ impl AppUserRepository {
             locked_until: None,
             last_login_at: Some(now),
             created_by_dashboard_user_id: None,
+            attendance_from: None,
+            attendance_until: None,
             created_at: now,
             updated_at: now,
         };
@@ -196,6 +201,8 @@ impl AppUserRepository {
             locked_until: None,
             last_login_at: None,
             created_by_dashboard_user_id: None,
+            attendance_from: None,
+            attendance_until: None,
             created_at: now,
             updated_at: now,
         };
@@ -335,6 +342,32 @@ impl AppUserRepository {
             )
             .await?;
         Ok(())
+    }
+
+    /// Replace the attendance period. `None` clears the bound.
+    pub async fn update_attendance_period(
+        &self,
+        id: ObjectId,
+        from: Option<NaiveDate>,
+        until: Option<NaiveDate>,
+    ) -> ApiResult<AppUser> {
+        let mut set = doc! { "updated_at": DateTime::now() };
+        let mut unset = doc! {};
+        for (field, value) in [("attendance_from", from), ("attendance_until", until)] {
+            match value {
+                Some(date) => set.insert(field, date.to_string()),
+                None => unset.insert(field, ""),
+            };
+        }
+        let mut update = doc! { "$set": set };
+        if !unset.is_empty() {
+            update.insert("$unset", unset);
+        }
+        self.coll
+            .find_one_and_update(doc! { "_id": id }, update)
+            .return_document(mongodb::options::ReturnDocument::After)
+            .await?
+            .ok_or(ApiError::NotFound)
     }
 
     /// Hard delete by id. Used by the `POST /app-users` rollback path when

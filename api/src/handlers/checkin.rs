@@ -280,6 +280,7 @@ pub async fn update_settings(
     if req.transfer_enabled.is_none()
         && req.timezone.is_none()
         && req.location_tracking_enabled.is_none()
+        && req.attendance_enabled.is_none()
     {
         // No-op patch — echo current settings rather than 400.
         let org = state
@@ -321,6 +322,7 @@ pub async fn update_settings(
             req.transfer_enabled,
             req.timezone.as_deref(),
             req.location_tracking_enabled,
+            req.attendance_enabled,
         )
         .await?;
     Ok(Json(OrgSettingsDto::from_org(&updated)))

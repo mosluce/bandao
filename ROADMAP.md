@@ -23,6 +23,16 @@
 
 - **[cross]** Marketing landing site at `bandao.ccmos.tw`：產品落地頁，給未下載 app 的潛在使用者看；同時把 `/privacy` 從 admin-web 搬出去，讓 admin-web 純做產品；store metadata 的 marketing URL 有正經去處。靜態站即可（單 HTML / Astro / Nuxt SSG），`infra/hostinger/compose.yaml` 加一個 service + tunnel hostname。可平行於 `app-release-prep`，不阻塞 app 送審；上線後回頭把 store 的 marketing/privacy URL 改指向。
 
+### 出勤主系統（目標：沒有 HR 系統的小公司）
+
+第 1 階段為 change `add-monthly-attendance-sheet`（固定工時＋月出勤表）。以下依序接續，各模組按 Org 開關；薪資計算不做，以匯出交給老闆或記帳士。
+
+- **[cross]** 第 2 階段：打卡異常＋補打卡申請＋admin 簽核。過了班次截止時間仍未打下班卡，App 按鈕恢復為「上班」並記錄打卡異常；員工點異常即可申請補打卡。會動到打卡狀態機與 App，截止規則沿用第 1 階段。以更正單疊加，不改原始事件；有簽核後一併評估月結鎖定，避免發薪後數字被改動。
+- **[cross]** 第 3 階段：請假申請＋admin 簽核，上線後，未請假且未打卡的日子標示為異常。
+- **[cross]** 第 4 階段：加班申請＋admin 簽核（核准後才計入加班時數）、到職日、特休額度。動工前須先查證當時的勞動法規。
+- **[cross]** 輪班／排班：餐飲、零售、保全適用。觸發：有客戶提出需求。
+- **[cross]** 只看總時數的工時制：工地、外勤適用，不判定遲到早退。觸發：有客戶提出需求。
+
 ### Side ideas（尚未排程）
 
 - **[api]** Auto-checkout：偵測使用者忘記下班（例如超過班次上限或長時間無心跳）後自動補一筆下班事件。MVP 走 admin 強制收班，這是後續強化。

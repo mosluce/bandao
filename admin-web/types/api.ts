@@ -67,6 +67,7 @@ export interface OrgDto {
   owner_id: string
   timezone: string
   checkin: { transfer_enabled: boolean, location_tracking_enabled: boolean }
+  attendance: { enabled: boolean }
   auth_source: OrgAuthSource
   external_auth?: ExternalAuthSummaryDto
   slug?: string
@@ -326,6 +327,7 @@ export interface ForceCheckoutRequest {
 export interface UpdateOrgSettingsRequest {
   transfer_enabled?: boolean
   location_tracking_enabled?: boolean
+  attendance_enabled?: boolean
   timezone?: string
 }
 
@@ -337,6 +339,108 @@ export interface OrgCheckinSettings {
 export interface OrgSettingsDto {
   timezone: string
   checkin: OrgCheckinSettings
+  attendance: { enabled: boolean }
+}
+
+export type LateCountFrom = 'start' | 'grace_end'
+
+export interface FixedSchedule {
+  /** ISO weekdays, Monday = 1. */
+  weekdays: number[]
+  /** `HH:MM`, as are the other times. */
+  start: string
+  end: string
+  break_start: string | null
+  break_end: string | null
+  late_grace_minutes: number
+  late_count_from: LateCountFrom
+  early_clock_in_minutes: number
+}
+
+export interface ScheduleVersionDto {
+  id: string
+  /** Null = Org default. */
+  app_user_id: string | null
+  effective_from: string
+  /** Null = the AppUser returns to the Org default. */
+  schedule: FixedSchedule | null
+}
+
+export interface UpsertScheduleRequest {
+  app_user_id?: string
+  effective_from: string
+  schedule: FixedSchedule | null
+}
+
+export type CalendarDayKind = 'day_off' | 'workday'
+
+export interface CalendarDayDto {
+  date: string
+  kind: CalendarDayKind
+  name: string | null
+}
+
+export interface AttendanceUserDto {
+  id: string
+  display_name: string
+  username?: string
+  external_key?: string
+  status: 'active' | 'disabled'
+  attendance_from: string | null
+  attendance_until: string | null
+}
+
+export interface AttendancePeriod {
+  attendance_from: string | null
+  attendance_until: string | null
+}
+
+export type AttendanceDayKind = 'workday' | 'day_off' | 'no_schedule' | 'not_tracked'
+
+export interface AttendanceDayDto {
+  date: string
+  kind: AttendanceDayKind
+  calendar_name?: string
+  first_clock_in?: string
+  last_clock_out?: string
+  scheduled_minutes: number
+  worked_minutes: number
+  outside_schedule_minutes: number
+  late_minutes: number
+  early_leave_minutes: number
+  missing_clock_outs: number
+  no_record: boolean
+  forced_clock_out: boolean
+  in_progress: boolean
+  pending: boolean
+}
+
+export interface AttendanceTotalsDto {
+  scheduled_days: number
+  scheduled_minutes: number
+  attended_days: number
+  worked_minutes: number
+  outside_schedule_minutes: number
+  late_count: number
+  late_minutes: number
+  early_leave_count: number
+  early_leave_minutes: number
+  missing_clock_outs: number
+  no_record_days: number
+}
+
+export interface AttendanceRowDto {
+  user: AttendanceUserDto
+  totals: AttendanceTotalsDto
+  days: AttendanceDayDto[]
+}
+
+export interface AttendanceSheetDto {
+  month: string
+  timezone: string
+  generated_at: string
+  has_org_schedule: boolean
+  rows: AttendanceRowDto[]
 }
 
 export interface LocationPingDto {

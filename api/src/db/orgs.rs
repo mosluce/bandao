@@ -48,6 +48,7 @@ impl OrgRepository {
         transfer_enabled: Option<bool>,
         timezone: Option<&str>,
         location_tracking_enabled: Option<bool>,
+        attendance_enabled: Option<bool>,
     ) -> ApiResult<Org> {
         let now = DateTime::now();
         let mut set = doc! { "updated_at": now };
@@ -59,6 +60,9 @@ impl OrgRepository {
         }
         if let Some(flag) = location_tracking_enabled {
             set.insert("settings.checkin.location_tracking_enabled", flag);
+        }
+        if let Some(flag) = attendance_enabled {
+            set.insert("settings.attendance.enabled", flag);
         }
         let result = self
             .coll

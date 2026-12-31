@@ -45,6 +45,9 @@ onBeforeUnmount(() => {
 const navItems = computed<NavItem[]>(() => {
   const items: NavItem[] = [
     { to: '/checkin', label: '打卡看板' },
+    ...(auth.isAdmin.value && auth.currentOrg.value?.attendance.enabled
+      ? [{ to: '/attendance', label: '出勤表' }]
+      : []),
     {
       to: '/members',
       label: '成員管理',
@@ -68,6 +71,7 @@ const navItems = computed<NavItem[]>(() => {
     items.push({
       label: '進階工具',
       children: [
+        { to: '/settings/attendance', label: '出勤設定' },
         { to: '/settings/api-tokens', label: 'API Token' },
         { to: '/cooldowns', label: '冷卻管理' },
       ],
