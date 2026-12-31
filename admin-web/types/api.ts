@@ -13,6 +13,35 @@ export type OrgAuthSource = 'internal' | 'external_db'
  * the connection password is never sent to the client). */
 export type EncryptMode = 'off' | 'optional' | 'required'
 
+/** A column plus its MSSQL base type name (e.g. `nvarchar`). */
+export interface ColumnRef {
+  name: string
+  data_type: string
+}
+
+export type FilterOp =
+  | 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte'
+  | 'contains' | 'starts_with' | 'in' | 'is_null' | 'is_not_null'
+
+/** `values`: none for the null checks, one or more for `in`, otherwise one. */
+export interface QueryFilter {
+  column: ColumnRef
+  op: FilterOp
+  values: string[]
+}
+
+/** Point-and-click selection the server generates the login/sync SQL from. */
+export interface QueryBuilder {
+  schema: string
+  table: string
+  account: ColumnRef
+  password: ColumnRef
+  key: ColumnRef
+  display: ColumnRef
+  password_case_sensitive: boolean
+  filters: QueryFilter[]
+}
+
 export interface ExternalAuthSummaryDto {
   driver: string
   host: string
@@ -27,6 +56,8 @@ export interface ExternalAuthSummaryDto {
   trust_server_certificate: boolean
   /** Unparameterized "list everyone" query for manual sync. Absent → sync unavailable. */
   list_query?: string
+  /** Absent when the queries were written by hand. */
+  query_builder?: QueryBuilder
 }
 
 export interface OrgDto {
@@ -42,22 +73,57 @@ export interface OrgDto {
   slug_changed_at?: string
 }
 
-/** Connection + query settings as submitted by an admin. `password` is
- * write-only: omit it to keep the stored one. */
-export interface ExternalAuthInput {
+/** Connection settings as submitted by an admin. `password` is write-only: omit
+ * it to keep the stored one, which only works while host, port, and username
+ * are unchanged. */
+export interface ExternalConnectionInput {
   driver: string
   host: string
   port: number
   database: string
   username: string
   password?: string
-  query: string
-  key_col: string
-  display_col: string
   encrypt: EncryptMode
   trust_server_certificate: boolean
+}
+
+/** Either `query_builder`, or hand-written `query` / `key_col` / `display_col`. */
+export interface ExternalAuthInput extends ExternalConnectionInput {
+  query?: string
+  key_col?: string
+  display_col?: string
   /** Unparameterized "list everyone" query for manual sync. Omit to leave sync unavailable. */
   list_query?: string
+  query_builder?: QueryBuilder
+}
+
+/** A connection problem is reported as `connected: false` + `error`. */
+export interface ExternalStructureResponse<T> {
+  connected: boolean
+  items: T[]
+  truncated: boolean
+  error?: string
+}
+
+export interface ExternalTableDto {
+  schema: string
+  name: string
+  kind: 'table' | 'view'
+}
+
+export interface ExternalColumnDto extends ColumnRef {
+  nullable: boolean
+  /** Usable as the account, password, key, or display column. */
+  identity: boolean
+  /** Usable in a filter condition. */
+  filterable: boolean
+}
+
+export interface PreviewQueryResponse {
+  query: string
+  list_query: string
+  key_col: string
+  display_col: string
 }
 
 export interface ConfigureExternalAuthRequest {

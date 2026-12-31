@@ -1,6 +1,16 @@
 <script setup lang="ts">
-import type { EncryptMode, ExternalAuthInput, OrgAuthSource, SyncExternalUsersResponse, TestLoginResponse } from '~/types/api'
+import type {
+  EncryptMode,
+  ExternalAuthInput,
+  ExternalConnectionInput,
+  ExternalTableDto,
+  OrgAuthSource,
+  PreviewQueryResponse,
+  SyncExternalUsersResponse,
+  TestLoginResponse,
+} from '~/types/api'
 import { ApiError } from '~/types/api'
+import { draftProblem, emptyDraft, toDraft, toQueryBuilder } from '~/utils/queryBuilder'
 
 definePageMeta({ middleware: 'auth' })
 
@@ -18,17 +28,32 @@ const port = ref(1433)
 const database = ref('')
 const username = ref('')
 const password = ref('') // write-only; blank = keep stored
-const query = ref('SELECT emp_id, name FROM staff WHERE acct = @account AND pwd = @password')
-const listQuery = ref('')
-const keyCol = ref('emp_id')
-const displayCol = ref('name')
-const passwordSet = ref(false)
 const encrypt = ref<EncryptMode>('optional')
 const trustServerCertificate = ref(true)
+
+const mode = ref<'builder' | 'manual'>('builder')
+const draft = ref(emptyDraft())
+const generated = ref<PreviewQueryResponse | null>(null)
+const query = ref('')
+const listQuery = ref('')
+const keyCol = ref('')
+const displayCol = ref('')
+// The generated SQL last copied into the manual fields; while they still match
+// it, switching modes may replace them without losing hand-written work.
+const seededQuery = ref('')
 
 const saving = ref(false)
 const saveError = ref('')
 const saved = ref(false)
+
+// --- external structure ---
+const connecting = ref(false)
+const connected = ref(false)
+const connectError = ref('')
+const databases = ref<string[]>([])
+const tables = ref<ExternalTableDto[]>([])
+const tablesTruncated = ref(false)
+let connectSeq = 0
 
 // --- test-login state ---
 const testAccount = ref('')
@@ -45,53 +70,182 @@ const syncError = ref('')
 // --- mode-switch confirmation ---
 const showSwitchConfirm = ref(false)
 
+const stored = computed(() => auth.currentOrg.value?.external_auth)
+const passwordSet = computed(() => stored.value?.password_set ?? false)
+const storedIsManual = computed(() => !!stored.value && !stored.value.query_builder)
+
+/** The server only reuses the stored password for the target it belongs to. */
+const needsPassword = computed(() => {
+  if (password.value) return false
+  const ext = stored.value
+  return !ext?.password_set
+    || ext.host !== host.value.trim()
+    || ext.port !== Number(port.value)
+    || ext.username !== username.value.trim()
+})
+
+let hydrating = false
+
 /** Load the form from the current org's stored config (password never arrives;
  * we only learn whether one is set). */
 function hydrate() {
-  const org = auth.currentOrg.value
-  source.value = org?.auth_source ?? 'internal'
-  const ext = org?.external_auth
-  if (ext) {
-    host.value = ext.host
-    port.value = ext.port
-    database.value = ext.database
-    username.value = ext.username
-    query.value = ext.query
-    listQuery.value = ext.list_query ?? ''
-    keyCol.value = ext.key_col
-    displayCol.value = ext.display_col
-    passwordSet.value = ext.password_set
-    encrypt.value = ext.encrypt
-    trustServerCertificate.value = ext.trust_server_certificate
-  }
+  hydrating = true
+  source.value = currentSource.value
+  const ext = stored.value
+  host.value = ext?.host ?? ''
+  port.value = ext?.port ?? 1433
+  database.value = ext?.database ?? ''
+  username.value = ext?.username ?? ''
+  encrypt.value = ext?.encrypt ?? 'optional'
+  trustServerCertificate.value = ext?.trust_server_certificate ?? true
+  query.value = ext?.query ?? ''
+  listQuery.value = ext?.list_query ?? ''
+  keyCol.value = ext?.key_col ?? ''
+  displayCol.value = ext?.display_col ?? ''
+  mode.value = storedIsManual.value ? 'manual' : 'builder'
+  draft.value = ext?.query_builder ? toDraft(ext.query_builder) : emptyDraft()
+  seededQuery.value = ext?.query_builder ? ext.query : ''
   password.value = ''
+  hydrating = false
 }
 
-watch(() => auth.currentOrg.value?.id, () => hydrate(), { immediate: true })
+function disconnect() {
+  connectSeq++
+  connecting.value = false
+  connected.value = false
+  connectError.value = ''
+  databases.value = []
+  tables.value = []
+  tablesTruncated.value = false
+}
+
+watch(() => auth.currentOrg.value?.id, () => {
+  generated.value = null
+  hydrate()
+  disconnect()
+}, { immediate: true })
+
+// Columns of another server must not be mixed into this selection. Saving
+// blanks the password without changing the target, so hydration is exempt.
+watch([host, port, username, password, encrypt, trustServerCertificate], () => {
+  if (!hydrating) disconnect()
+}, { flush: 'sync' })
+
+const connection = computed<ExternalConnectionInput>(() => ({
+  driver: 'mssql',
+  host: host.value.trim(),
+  port: Number(port.value),
+  database: database.value.trim(),
+  username: username.value.trim(),
+  // Omit when blank so the stored password is preserved.
+  ...(password.value ? { password: password.value } : {}),
+  encrypt: encrypt.value,
+  trust_server_certificate: trustServerCertificate.value,
+}))
+
+async function connect() {
+  disconnect()
+  if (!host.value.trim() || !username.value.trim()) {
+    connectError.value = '請先填主機和連線帳號'
+    return
+  }
+  if (needsPassword.value) {
+    connectError.value = '請輸入連線密碼'
+    return
+  }
+  const seq = connectSeq
+  connecting.value = true
+  try {
+    const result = await externalAuth.listDatabases(connection.value)
+    if (seq !== connectSeq) return
+    if (!result.connected) {
+      connectError.value = result.error ?? '連線失敗'
+      return
+    }
+    databases.value = result.items
+    connected.value = true
+    if (database.value.trim()) await loadTables()
+  }
+  catch (err) {
+    if (seq === connectSeq) connectError.value = err instanceof Error ? err.message : '連線失敗'
+  }
+  finally {
+    if (seq === connectSeq) connecting.value = false
+  }
+}
+
+async function loadTables() {
+  const seq = ++connectSeq
+  tables.value = []
+  tablesTruncated.value = false
+  connectError.value = ''
+  if (!database.value) return
+  connecting.value = true
+  try {
+    const result = await externalAuth.listTables(connection.value)
+    if (seq !== connectSeq) return
+    tables.value = result.items
+    tablesTruncated.value = result.truncated
+    if (!result.connected) connectError.value = result.error ?? '讀取資料表失敗'
+    else if (!result.items.length) connectError.value = '這個資料庫沒有可讀取的資料表，請確認連線帳號的權限'
+  }
+  catch (err) {
+    if (seq === connectSeq) connectError.value = err instanceof Error ? err.message : '讀取資料表失敗'
+  }
+  finally {
+    if (seq === connectSeq) connecting.value = false
+  }
+}
+
+async function setMode(next: 'builder' | 'manual') {
+  const replaceable = !query.value || query.value === seededQuery.value
+  if (next === 'manual' && mode.value === 'builder' && replaceable && !draftProblem(draft.value)) {
+    try {
+      const sql = generated.value ?? await externalAuth.previewQuery(toQueryBuilder(draft.value))
+      query.value = sql.query
+      listQuery.value = sql.list_query
+      keyCol.value = sql.key_col
+      displayCol.value = sql.display_col
+      seededQuery.value = sql.query
+    }
+    catch {
+      // The builder already shows why this selection has no SQL.
+    }
+  }
+  mode.value = next
+}
+
+/** Why the form can't be submitted yet, or `''`. */
+function formProblem(): string {
+  if (!host.value.trim() || !username.value.trim()) return '請先填主機和連線帳號'
+  if (needsPassword.value) return '請輸入連線密碼'
+  if (!database.value.trim()) return '請選擇資料庫'
+  return mode.value === 'builder' ? draftProblem(draft.value) : ''
+}
 
 function buildInput(): ExternalAuthInput {
+  if (mode.value === 'builder') {
+    return { ...connection.value, query_builder: toQueryBuilder(draft.value) }
+  }
   return {
-    driver: 'mssql',
-    host: host.value.trim(),
-    port: Number(port.value),
-    database: database.value.trim(),
-    username: username.value.trim(),
-    // Omit when blank so the stored password is preserved.
-    ...(password.value ? { password: password.value } : {}),
+    ...connection.value,
     query: query.value.trim(),
-    // Omit when blank so an already-configured list_query isn't cleared by
-    // an unrelated edit, and a brand-new config simply leaves sync unavailable.
     ...(listQuery.value.trim() ? { list_query: listQuery.value.trim() } : {}),
     key_col: keyCol.value.trim(),
     display_col: displayCol.value.trim(),
-    encrypt: encrypt.value,
-    trust_server_certificate: trustServerCertificate.value,
   }
 }
+
+const resultKeyCol = computed(() => mode.value === 'builder' ? generated.value?.key_col : keyCol.value)
+const resultDisplayCol = computed(() => mode.value === 'builder' ? generated.value?.display_col : displayCol.value)
 
 function onSaveClick() {
   saveError.value = ''
   saved.value = false
+  if (source.value === 'external_db') {
+    saveError.value = formProblem()
+    if (saveError.value) return
+  }
   // Switching auth source locks out the current set of users — confirm first.
   if (source.value !== currentSource.value) {
     showSwitchConfirm.value = true
@@ -131,8 +285,9 @@ async function save() {
 }
 
 async function runTestLogin() {
-  testError.value = ''
   testResult.value = null
+  testError.value = formProblem()
+  if (testError.value) return
   testing.value = true
   try {
     testResult.value = await externalAuth.testLogin({
@@ -182,7 +337,7 @@ const switchWarning = computed(() => {
 </script>
 
 <template>
-  <div class="mx-auto max-w-3xl space-y-6 p-6">
+  <div class="mx-auto max-w-4xl space-y-6 p-6">
     <div>
       <h1 class="text-2xl font-semibold text-slate-900">
         驗證來源
@@ -234,7 +389,24 @@ const switchWarning = computed(() => {
             </label>
             <label class="text-sm">
               <span class="mb-1 block text-slate-600">資料庫</span>
-              <input v-model="database" type="text" class="w-full rounded border border-slate-300 px-2 py-1.5 font-mono">
+              <select
+                v-if="databases.length"
+                v-model="database"
+                data-test="database"
+                class="w-full rounded border border-slate-300 px-2 py-1.5 font-mono"
+                @change="loadTables"
+              >
+                <option value="" disabled>請選擇</option>
+                <option v-if="database && !databases.includes(database)" :value="database">{{ database }}</option>
+                <option v-for="name in databases" :key="name" :value="name">{{ name }}</option>
+              </select>
+              <input
+                v-else
+                v-model="database"
+                type="text"
+                placeholder="連線後可選擇"
+                class="w-full rounded border border-slate-300 px-2 py-1.5 font-mono"
+              >
             </label>
             <label class="text-sm">
               <span class="mb-1 block text-slate-600">連線帳號</span>
@@ -243,13 +415,14 @@ const switchWarning = computed(() => {
             <label class="text-sm sm:col-span-2">
               <span class="mb-1 block text-slate-600">
                 連線密碼
-                <span v-if="passwordSet" class="text-xs text-slate-400">（已設定；留空表示不變更）</span>
+                <span v-if="passwordSet && !needsPassword" class="text-xs text-slate-400">（已設定；留空表示不變更）</span>
+                <span v-else-if="passwordSet" class="text-xs text-amber-700">（主機、連接埠或帳號已變更，請重新輸入）</span>
               </span>
               <input
                 v-model="password"
                 type="password"
                 autocomplete="new-password"
-                :placeholder="passwordSet ? '●●●●●●●●' : ''"
+                :placeholder="passwordSet && !needsPassword ? '●●●●●●●●' : ''"
                 class="w-full rounded border border-slate-300 px-2 py-1.5 font-mono"
               >
             </label>
@@ -270,26 +443,80 @@ const switchWarning = computed(() => {
             </p>
           </div>
 
-          <label class="block text-sm">
-            <span class="mb-1 block text-slate-600">驗證查詢（用 <code>@account</code> / <code>@password</code> 當佔位符）</span>
-            <textarea v-model="query" rows="3" class="w-full rounded border border-slate-300 px-2 py-1.5 font-mono text-xs" />
-          </label>
-
-          <label class="block text-sm">
-            <span class="mb-1 block text-slate-600">同步查詢（列出所有使用者；不含 <code>@account</code> / <code>@password</code> 佔位符，留空表示不啟用手動同步）</span>
-            <textarea v-model="listQuery" rows="3" placeholder="SELECT emp_id, name FROM staff" class="w-full rounded border border-slate-300 px-2 py-1.5 font-mono text-xs" />
-          </label>
-
-          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <label class="text-sm">
-              <span class="mb-1 block text-slate-600">唯一識別欄</span>
-              <input v-model="keyCol" type="text" class="w-full rounded border border-slate-300 px-2 py-1.5 font-mono">
-            </label>
-            <label class="text-sm">
-              <span class="mb-1 block text-slate-600">顯示名稱欄</span>
-              <input v-model="displayCol" type="text" class="w-full rounded border border-slate-300 px-2 py-1.5 font-mono">
-            </label>
+          <div class="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              data-test="connect"
+              :disabled="connecting"
+              class="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              @click="connect"
+            >
+              {{ connecting ? '讀取中…' : connected ? '重新連線' : '連線並讀取資料表' }}
+            </button>
+            <p v-if="connectError" class="text-sm text-red-600" role="alert">
+              {{ connectError }}
+            </p>
+            <p v-else-if="connected && !connecting" class="text-sm text-green-700">
+              ✓ 已連線{{ database ? `，讀到 ${tables.length} 個資料表` : '，請選擇資料庫' }}
+            </p>
           </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
+            <h2 class="font-semibold text-slate-900">
+              查詢設定
+            </h2>
+            <div class="inline-flex overflow-hidden rounded-md border border-slate-300 text-sm">
+              <button
+                v-for="[value, label] in ([['builder', '點選'], ['manual', '手寫 SQL']] as const)"
+                :key="value"
+                type="button"
+                :data-test="`mode-${value}`"
+                :aria-pressed="mode === value"
+                class="px-3 py-1.5"
+                :class="mode === value ? 'bg-slate-900 text-white' : 'bg-white text-slate-700 hover:bg-slate-50'"
+                @click="setMode(value)"
+              >
+                {{ label }}
+              </button>
+            </div>
+          </div>
+
+          <template v-if="mode === 'builder'">
+            <p v-if="storedIsManual" class="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+              目前使用手寫 SQL，無法轉成點選設定，需要重新選擇。儲存後會取代手寫的內容。
+            </p>
+            <ExternalAuthQueryBuilder
+              v-model="draft"
+              :connection="connection"
+              :connected="connected"
+              :tables="tables"
+              :truncated="tablesTruncated"
+              @generated="generated = $event"
+            />
+          </template>
+
+          <template v-else>
+            <label class="block text-sm">
+              <span class="mb-1 block text-slate-600">驗證查詢（用 <code>@account</code> / <code>@password</code> 當佔位符）</span>
+              <textarea v-model="query" rows="6" data-test="manual-query" placeholder="SELECT emp_id, name FROM staff WHERE acct = @account AND pwd = @password" class="w-full rounded border border-slate-300 px-2 py-1.5 font-mono text-xs" />
+            </label>
+
+            <label class="block text-sm">
+              <span class="mb-1 block text-slate-600">同步查詢（列出所有使用者；不含 <code>@account</code> / <code>@password</code> 佔位符，留空表示不啟用手動同步）</span>
+              <textarea v-model="listQuery" rows="4" placeholder="SELECT emp_id, name FROM staff" class="w-full rounded border border-slate-300 px-2 py-1.5 font-mono text-xs" />
+            </label>
+
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <label class="text-sm">
+                <span class="mb-1 block text-slate-600">唯一識別欄</span>
+                <input v-model="keyCol" type="text" class="w-full rounded border border-slate-300 px-2 py-1.5 font-mono">
+              </label>
+              <label class="text-sm">
+                <span class="mb-1 block text-slate-600">顯示名稱欄</span>
+                <input v-model="displayCol" type="text" class="w-full rounded border border-slate-300 px-2 py-1.5 font-mono">
+              </label>
+            </div>
+          </template>
         </div>
 
         <div v-if="saveError" class="text-sm text-red-600">
@@ -366,10 +593,10 @@ const switchWarning = computed(() => {
               ✓ 連線成功，查詢回傳 1 筆
             </p>
             <p class="text-slate-700">
-              唯一識別 <code>{{ keyCol }}</code> = <strong>{{ testResult.external_key }}</strong>
+              唯一識別 <code>{{ resultKeyCol }}</code> = <strong>{{ testResult.external_key }}</strong>
             </p>
             <p class="text-slate-700">
-              顯示名稱 <code>{{ displayCol }}</code> = <strong>{{ testResult.display_name }}</strong>
+              顯示名稱 <code>{{ resultDisplayCol }}</code> = <strong>{{ testResult.display_name }}</strong>
             </p>
           </template>
           <template v-else>

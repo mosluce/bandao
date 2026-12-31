@@ -62,6 +62,22 @@ pub fn router(state: AppState) -> Router {
             post(external_auth::test_login),
         )
         .route("/orgs/me/external-auth/sync", post(external_auth::sync))
+        .route(
+            "/orgs/me/external-auth/databases",
+            post(external_auth::list_databases),
+        )
+        .route(
+            "/orgs/me/external-auth/tables",
+            post(external_auth::list_tables),
+        )
+        .route(
+            "/orgs/me/external-auth/columns",
+            post(external_auth::list_columns),
+        )
+        .route(
+            "/orgs/me/external-auth/preview-query",
+            post(external_auth::preview_query),
+        )
         .route("/orgs/me/join-requests", get(join_requests::list_for_org))
         .route(
             "/orgs/me/join-requests/{id}/approve",

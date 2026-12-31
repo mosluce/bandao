@@ -84,8 +84,11 @@ the passwords and keys on the host. After editing one, apply it with
 
 An Org can authenticate its App users against its own external MSSQL instead of
 the built-in `app_users`. Admins configure it under admin-web → 驗證來源
-(`PUT /orgs/me/external-auth`): connection details + a parameterized query
-(`… WHERE acct=@account AND pwd=@password`) + the identity columns. First
+(`POST /orgs/me/external-auth`): connection details, then either a table, columns,
+and filters picked by clicking (the api generates the SQL) or a hand-written
+parameterized query (`… WHERE acct=@account AND pwd=@password`) with its identity
+columns. The picker compares plaintext passwords only; hashed ones need
+hand-written SQL. First
 successful login just-in-time provisions a local shadow user. Operational notes:
 
 - **`BANDAO_SECRET_KEY` must be set** before any Org enables this (see table).
@@ -98,6 +101,11 @@ successful login just-in-time provisions a local shadow user. Operational notes:
   reachability (or arrange a route/VPN) before promising a customer external
   auth. Misconfig/unreachable surfaces as
   `EXTERNAL_AUTH_UNAVAILABLE`; admins can self-diagnose via the 試登入 button.
+  Connecting gives up after 10 seconds.
+- **Changing the host, port, or username requires the password again.** The
+  stored password is only ever sent to the target it was entered for.
+- **Connection account**: read access to the one table or view is enough. The
+  picker lists only what that account can see and never shows row data.
 
 ### Other files
 

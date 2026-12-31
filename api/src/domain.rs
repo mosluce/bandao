@@ -100,6 +100,64 @@ pub struct ExternalAuthConfig {
     /// the manual-sync feature is simply unavailable until they do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_query: Option<String>,
+    /// The selection `query`, `list_query`, `key_col`, and `display_col` were
+    /// generated from; `None` when they were written by hand. Kept only so the
+    /// admin can edit it again — login and sync never read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_builder: Option<QueryBuilder>,
+}
+
+/// A column plus its MSSQL base type name (e.g. `nvarchar`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnRef {
+    pub name: String,
+    pub data_type: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterOp {
+    Eq,
+    Ne,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+    Contains,
+    StartsWith,
+    In,
+    IsNull,
+    IsNotNull,
+}
+
+/// `values` holds none for the null checks, one or more for `In`, and exactly
+/// one for every other operator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueryFilter {
+    pub column: ColumnRef,
+    pub op: FilterOp,
+    #[serde(default)]
+    pub values: Vec<String>,
+}
+
+fn default_password_case_sensitive() -> bool {
+    true
+}
+
+/// Point-and-click selection over one external table or view. Filters are
+/// combined with AND.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueryBuilder {
+    pub schema: String,
+    pub table: String,
+    pub account: ColumnRef,
+    pub password: ColumnRef,
+    pub key: ColumnRef,
+    pub display: ColumnRef,
+    #[serde(default = "default_password_case_sensitive")]
+    pub password_case_sensitive: bool,
+    #[serde(default)]
+    pub filters: Vec<QueryFilter>,
 }
 
 impl Org {

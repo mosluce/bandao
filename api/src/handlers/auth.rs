@@ -91,6 +91,8 @@ pub struct ExternalAuthSummaryDto {
     pub trust_server_certificate: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_query: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query_builder: Option<crate::domain::QueryBuilder>,
 }
 
 impl ExternalAuthSummaryDto {
@@ -108,6 +110,7 @@ impl ExternalAuthSummaryDto {
             encrypt: cfg.encrypt,
             trust_server_certificate: cfg.trust_server_certificate,
             list_query: cfg.list_query.clone(),
+            query_builder: cfg.query_builder.clone(),
         }
     }
 }
