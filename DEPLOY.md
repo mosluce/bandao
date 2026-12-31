@@ -302,6 +302,12 @@ commit SHA and `main`. The host polls `main` every two minutes, deploys a new
 digest and waits for its health check. An unhealthy image is reverted and not
 retried. Replacing a container interrupts that service for a few seconds.
 
+The admin-web image is published only after the newest api run on `main` has
+succeeded, so a new admin-web never runs against an older api. If that api run
+failed, fix or re-run it first, then re-run the admin-web job. The api goes live
+first, so **an api change must keep working with the previous admin-web**, and
+with App versions already installed.
+
 GitHub holds no credential for the host. The host's deploy account is
 equivalent to root on a shared machine, so an SSH key in the CI of a public
 repository would put both services at risk.
