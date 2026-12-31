@@ -7,11 +7,13 @@
 //! returned row means the credentials matched; we read the configured
 //! `key_col` / `display_col` and just-in-time provision a shadow AppUser.
 
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bson::oid::ObjectId;
-use tiberius::{AuthMethod, Client, Config as TiberiusConfig, EncryptionLevel, Row};
+use tiberius::{AuthMethod, Client, Config as TiberiusConfig, EncryptionLevel, Row, ToSql};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
@@ -20,6 +22,12 @@ use crate::config::Config;
 use crate::db::app_users::AppUserRepository;
 use crate::domain::EncryptMode;
 use crate::domain::{AppUser, ExternalAuthConfig};
+
+/// Covers DNS, TCP, and the login handshake, so an unresponsive server cannot
+/// hold a login request open.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const STRUCTURE_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_TABLES: usize = 5000;
 
 pub struct MssqlProvider {
     app_users: AppUserRepository,
@@ -61,7 +69,10 @@ impl MssqlProvider {
         let mut cfg = TiberiusConfig::new();
         cfg.host(&self.config.host);
         cfg.port(self.config.port);
-        cfg.database(&self.config.database);
+        // Blank means the account's default database, used before one is chosen.
+        if !self.config.database.is_empty() {
+            cfg.database(&self.config.database);
+        }
         cfg.authentication(AuthMethod::sql_server(
             &self.config.username,
             &conn_password,
@@ -80,15 +91,94 @@ impl MssqlProvider {
             cfg.trust_cert();
         }
 
-        let tcp = TcpStream::connect(cfg.get_addr())
-            .await
-            .map_err(|e| unavailable(format!("cannot connect to database: {e}")))?;
-        tcp.set_nodelay(true)
-            .map_err(|e| unavailable(format!("connection setup failed: {e}")))?;
+        open(cfg).await
+    }
 
-        Client::connect(cfg, tcp.compat_write())
-            .await
-            .map_err(|e| unavailable(format!("database handshake failed: {e}")))
+    /// Databases the connection account can open, system databases last.
+    pub async fn list_databases(&self) -> Result<Vec<String>, AuthProviderError> {
+        let rows = self
+            .query_structure(
+                "SELECT name FROM sys.databases \
+                 WHERE state = 0 AND HAS_DBACCESS(name) = 1 \
+                 ORDER BY CASE WHEN database_id <= 4 THEN 1 ELSE 0 END, name",
+                &[],
+            )
+            .await?;
+        rows.iter().map(|row| text_at(row, 0)).collect()
+    }
+
+    pub async fn list_tables(&self) -> Result<TableList, AuthProviderError> {
+        // One extra row tells a full list apart from a truncated one.
+        let sql = format!(
+            "SELECT TOP ({}) s.name, o.name, CASE WHEN o.type = 'V' THEN 1 ELSE 0 END \
+             FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id \
+             WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0 \
+             ORDER BY s.name, o.name",
+            MAX_TABLES + 1
+        );
+        let rows = self.query_structure(&sql, &[]).await?;
+        let truncated = rows.len() > MAX_TABLES;
+        let tables = rows
+            .iter()
+            .take(MAX_TABLES)
+            .map(|row| {
+                Ok(TableInfo {
+                    schema: text_at(row, 0)?,
+                    name: text_at(row, 1)?,
+                    is_view: row.try_get::<i32, _>(2).map_err(structure_error)? == Some(1),
+                })
+            })
+            .collect::<Result<Vec<_>, AuthProviderError>>()?;
+        Ok(TableList { tables, truncated })
+    }
+
+    /// Columns of one table or view, in definition order. Alias types are
+    /// reported as their base type.
+    pub async fn list_columns(
+        &self,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<ColumnInfo>, AuthProviderError> {
+        let rows = self
+            .query_structure(
+                "SELECT c.name, \
+                 COALESCE(TYPE_NAME(c.system_type_id), TYPE_NAME(c.user_type_id), N'unknown'), \
+                 c.is_nullable \
+                 FROM sys.columns c \
+                 JOIN sys.objects o ON o.object_id = c.object_id \
+                 JOIN sys.schemas s ON s.schema_id = o.schema_id \
+                 WHERE s.name = @P1 AND o.name = @P2 AND o.type IN ('U', 'V') \
+                 ORDER BY c.column_id",
+                &[&schema, &table],
+            )
+            .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(ColumnInfo {
+                    name: text_at(row, 0)?,
+                    data_type: text_at(row, 1)?,
+                    nullable: row.try_get::<bool, _>(2).map_err(structure_error)? == Some(true),
+                })
+            })
+            .collect()
+    }
+
+    async fn query_structure(
+        &self,
+        sql: &str,
+        params: &[&dyn ToSql],
+    ) -> Result<Vec<Row>, AuthProviderError> {
+        let mut client = self.connect().await?;
+        within(STRUCTURE_TIMEOUT, "reading the database structure", async {
+            client
+                .query(sql, params)
+                .await
+                .map_err(structure_error)?
+                .into_first_result()
+                .await
+                .map_err(structure_error)
+        })
+        .await
     }
 
     /// Run the configured query with the credentials bound as parameters and
@@ -184,6 +274,63 @@ impl MssqlProvider {
     }
 }
 
+async fn open(cfg: TiberiusConfig) -> Result<Client<Compat<TcpStream>>, AuthProviderError> {
+    within(CONNECT_TIMEOUT, "connecting to the database", async {
+        let tcp = TcpStream::connect(cfg.get_addr())
+            .await
+            .map_err(|e| unavailable(format!("cannot connect to database: {e}")))?;
+        tcp.set_nodelay(true)
+            .map_err(|e| unavailable(format!("connection setup failed: {e}")))?;
+
+        Client::connect(cfg, tcp.compat_write())
+            .await
+            .map_err(|e| unavailable(format!("database handshake failed: {e}")))
+    })
+    .await
+}
+
+async fn within<T>(
+    limit: Duration,
+    action: &str,
+    work: impl Future<Output = Result<T, AuthProviderError>>,
+) -> Result<T, AuthProviderError> {
+    tokio::time::timeout(limit, work).await.unwrap_or_else(|_| {
+        Err(unavailable(format!(
+            "{action} timed out after {} seconds",
+            limit.as_secs()
+        )))
+    })
+}
+
+fn structure_error(e: tiberius::error::Error) -> AuthProviderError {
+    unavailable(format!("reading the database structure failed: {e}"))
+}
+
+fn text_at(row: &Row, index: usize) -> Result<String, AuthProviderError> {
+    Ok(row
+        .try_get::<&str, _>(index)
+        .map_err(structure_error)?
+        .unwrap_or_default()
+        .to_string())
+}
+
+pub struct TableInfo {
+    pub schema: String,
+    pub name: String,
+    pub is_view: bool,
+}
+
+pub struct TableList {
+    pub tables: Vec<TableInfo>,
+    pub truncated: bool,
+}
+
+pub struct ColumnInfo {
+    pub name: String,
+    pub data_type: String,
+    pub nullable: bool,
+}
+
 pub struct ResolvedIdentity {
     pub external_key: String,
     pub display_name: String,
@@ -255,4 +402,26 @@ fn column_string(row: &Row, col: &str) -> Result<Option<String>, String> {
         return Ok(v.map(|b| b.to_string()));
     }
     Err(format!("unsupported column type for: {col}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The listener's backlog completes the TCP handshake but nothing ever
+    /// answers the login packet.
+    #[tokio::test(start_paused = true)]
+    async fn unresponsive_server_times_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = TiberiusConfig::new();
+        cfg.host("127.0.0.1");
+        cfg.port(listener.local_addr().unwrap().port());
+
+        let started = tokio::time::Instant::now();
+        match open(cfg).await {
+            Err(AuthProviderError::Unavailable(msg)) => assert!(msg.contains("timed out"), "{msg}"),
+            _ => panic!("expected a timeout"),
+        }
+        assert_eq!(started.elapsed().as_secs(), CONNECT_TIMEOUT.as_secs());
+    }
 }

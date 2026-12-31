@@ -10,6 +10,7 @@
 
 pub mod internal;
 pub mod mssql;
+pub mod query_builder;
 
 use async_trait::async_trait;
 
@@ -45,6 +46,13 @@ pub trait AppAuthProvider: Send + Sync {
 /// The only external driver implemented today.
 pub const SUPPORTED_DRIVER: &str = "mssql";
 
+pub fn validate_driver(driver: &str) -> Result<(), String> {
+    if driver != SUPPORTED_DRIVER {
+        return Err(format!("unsupported driver: {driver}"));
+    }
+    Ok(())
+}
+
 /// Validate operator-supplied external-auth query settings before persisting.
 /// The query must be parameterized on both credentials (so they are bound, never
 /// interpolated), and the identity columns must be named. Returns a human-readable
@@ -56,9 +64,7 @@ pub fn validate_query_settings(
     key_col: &str,
     display_col: &str,
 ) -> Result<(), String> {
-    if driver != SUPPORTED_DRIVER {
-        return Err(format!("unsupported driver: {driver}"));
-    }
+    validate_driver(driver)?;
     if !query.contains("@account") {
         return Err("query must contain the @account placeholder".to_string());
     }
@@ -82,9 +88,7 @@ pub fn validate_query_settings(
 /// confusing "missing parameter" driver error instead of a clear validation
 /// message at save time.
 pub fn validate_list_query_settings(driver: &str, list_query: &str) -> Result<(), String> {
-    if driver != SUPPORTED_DRIVER {
-        return Err(format!("unsupported driver: {driver}"));
-    }
+    validate_driver(driver)?;
     if list_query.contains("@account") || list_query.contains("@password") {
         return Err(
             "list_query must not contain the @account or @password placeholders".to_string(),

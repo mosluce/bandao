@@ -30,6 +30,7 @@ fn fixture_config() -> ExternalAuthConfig {
         encrypt: EncryptMode::Required,
         trust_server_certificate: false,
         list_query: None,
+        query_builder: None,
     }
 }
 
