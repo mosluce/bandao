@@ -14,6 +14,8 @@ class ApiErrorCode {
   static const String validation = 'VALIDATION';
   static const String network = 'NETWORK_ERROR';
   static const String locationTrackingDisabled = 'LOCATION_TRACKING_DISABLED';
+  static const String attendanceDisabled = 'ATTENDANCE_DISABLED';
+  static const String correctionConflict = 'CORRECTION_CONFLICT';
 }
 
 /// Normalized exception thrown out of the dio error interceptor. The rest of
@@ -105,6 +107,10 @@ extension ApiExceptionFriendly on ApiException {
         return message.isEmpty ? l10n.errorGeneric : message;
       case ApiErrorCode.locationTrackingDisabled:
         return l10n.errorLocationTrackingDisabled;
+      case ApiErrorCode.attendanceDisabled:
+        return l10n.errorAttendanceDisabled;
+      case ApiErrorCode.correctionConflict:
+        return l10n.errorCorrectionConflict;
       default:
         return message.isEmpty ? l10n.errorGeneric : message;
     }

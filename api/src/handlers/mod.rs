@@ -13,6 +13,7 @@ pub mod location_tracking;
 pub mod me;
 pub mod org_api_tokens;
 pub mod orgs;
+pub mod punch_corrections;
 pub mod range;
 pub mod users;
 
@@ -141,6 +142,26 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/attendance/users", get(attendance::list_users))
         .route("/attendance/users/{id}", patch(attendance::update_user))
+        .route(
+            "/attendance/corrections",
+            get(punch_corrections::list_for_org),
+        )
+        .route(
+            "/attendance/corrections/pending-count",
+            get(punch_corrections::pending_count),
+        )
+        .route(
+            "/attendance/corrections/{id}/approve",
+            post(punch_corrections::approve),
+        )
+        .route(
+            "/attendance/corrections/{id}/reject",
+            post(punch_corrections::reject),
+        )
+        .route(
+            "/attendance/corrections/{id}/revoke",
+            post(punch_corrections::revoke),
+        )
         .route("/attendance/sheet", get(attendance::sheet))
         .route("/attendance/sheet/export", get(attendance::export_sheet))
         // Org API tokens (machine-to-machine credentials) — admin manages
@@ -183,6 +204,15 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/app/checkin/me/locations",
             get(location_tracking::list_my_locations),
+        )
+        .route("/app/attendance/days", get(punch_corrections::my_days))
+        .route(
+            "/app/attendance/corrections",
+            get(punch_corrections::list_mine).post(punch_corrections::submit),
+        )
+        .route(
+            "/app/attendance/corrections/{id}",
+            delete(punch_corrections::withdraw),
         )
         .layer(axum_middleware::from_fn_with_state(
             state.clone(),

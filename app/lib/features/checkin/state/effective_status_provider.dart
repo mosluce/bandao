@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/api/models/checkin_event.dart';
@@ -69,9 +71,13 @@ AppUserCheckinStatus? applyTransition(
 /// Pure reducer: replay non-`failed` queue rows over the server-confirmed
 /// status. `pending` and `sending` rows contribute (optimistic); `failed`
 /// rows are excluded so the status rolls back when the server rejects.
+///
+/// An open shift ends once `shiftExpiresAt` passes. Each row is judged at its
+/// own time, and the result at [now], so this works without connectivity.
 EffectiveStatus reduceEffectiveStatus({
   required CheckinUserStatusDto? serverStatus,
   required List<QueueRow> queue,
+  required DateTime now,
 }) {
   final base = serverStatus?.status ?? AppUserCheckinStatus.offDuty;
   String? shiftStart = serverStatus?.currentShiftStartedAt;
@@ -81,6 +87,15 @@ EffectiveStatus reduceEffectiveStatus({
 
   bool hasPending = false;
   AppUserCheckinStatus current = base;
+  DateTime? expiresAt = _parse(serverStatus?.shiftExpiresAt);
+
+  void expire(DateTime? at) {
+    final expiry = expiresAt;
+    if (expiry == null || at == null || at.isBefore(expiry)) return;
+    current = AppUserCheckinStatus.offDuty;
+    shiftStart = null;
+    expiresAt = null;
+  }
 
   for (final row in rows) {
     if (row.status == 'failed') continue;
@@ -88,16 +103,20 @@ EffectiveStatus reduceEffectiveStatus({
       hasPending = true;
     }
     final eventType = CheckinEventType.fromJson(row.eventType);
+    expire(_parse(row.occurredAtClient));
     final next = applyTransition(current, eventType);
     if (next == null) continue;
     if (current == AppUserCheckinStatus.offDuty &&
         next == AppUserCheckinStatus.onSite) {
       shiftStart = row.occurredAtClient;
+      // Only the server can work out the new shift's expiry.
+      expiresAt = null;
     } else if (next == AppUserCheckinStatus.offDuty) {
       shiftStart = null;
     }
     current = next;
   }
+  expire(now);
 
   return EffectiveStatus(
     status: current,
@@ -106,9 +125,21 @@ EffectiveStatus reduceEffectiveStatus({
   );
 }
 
+DateTime? _parse(String? raw) => raw == null ? null : DateTime.tryParse(raw);
+
+/// Clock used to decide expiry; overridden in tests.
+final nowProvider = Provider<DateTime Function()>((ref) => DateTime.now);
+
 /// Riverpod-exposed effective status combining server + local queue.
 final effectiveStatusProvider = Provider<EffectiveStatus>((ref) {
   final server = ref.watch(checkinStatusProvider).valueOrNull;
   final queue = ref.watch(checkinQueueProvider).valueOrNull ?? const [];
-  return reduceEffectiveStatus(serverStatus: server, queue: queue);
+  final now = ref.watch(nowProvider)();
+
+  final expiresAt = _parse(server?.shiftExpiresAt);
+  if (expiresAt != null && expiresAt.isAfter(now)) {
+    final timer = Timer(expiresAt.difference(now), ref.invalidateSelf);
+    ref.onDispose(timer.cancel);
+  }
+  return reduceEffectiveStatus(serverStatus: server, queue: queue, now: now);
 });

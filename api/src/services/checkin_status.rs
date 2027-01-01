@@ -105,6 +105,7 @@ pub async fn reconcile_app_user(
                 .update_to(
                     app_user_id,
                     AppUserCheckinStatus::OffDuty,
+                    None,
                     implied,
                     implied_shift_started_at(implied, &latest),
                     latest.id,
@@ -145,6 +146,7 @@ pub async fn reconcile_app_user(
                 .update_to(
                     app_user_id,
                     AppUserCheckinStatus::OffDuty,
+                    None,
                     implied,
                     implied_shift_started_at(implied, &latest),
                     latest.id,

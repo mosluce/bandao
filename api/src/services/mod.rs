@@ -5,6 +5,7 @@
 pub mod attendance;
 pub mod checkin_status;
 pub mod email;
+pub mod open_shift;
 pub mod reverse_geocoder;
 pub mod timezone;
 pub mod utc_offset;

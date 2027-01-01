@@ -56,6 +56,62 @@ class AppLocalizations {
   String get errorLocationTrackingDisabled =>
       _isZh ? '組織已關閉定位追蹤' : 'Your organization has disabled location tracking';
 
+  String get errorAttendanceDisabled =>
+      _isZh ? '組織已關閉出勤功能' : 'Your organization has disabled attendance';
+  String get errorCorrectionConflict => _isZh
+      ? '與其他打卡紀錄或申請衝突，請重新整理後再確認'
+      : 'Conflicts with other punches or requests. Refresh and check again.';
+
+  // Punch anomalies and correction requests
+  String get punchTitle => _isZh ? '打卡異常' : 'Punch issues';
+  String get punchEntryNone =>
+      _isZh ? '查看紀錄或申請補打卡' : 'View records or request a correction';
+  String punchEntryCount(int n) =>
+      _isZh ? '$n 天缺下班卡，點此申請補打卡' : '$n missing clock-outs — tap to fix';
+  String get punchAnomaliesHeading => _isZh ? '缺下班卡' : 'Missing clock-outs';
+  String get punchAnomaliesEmpty =>
+      _isZh ? '沒有需要處理的打卡異常' : 'Nothing to fix';
+  String get punchRequestsHeading => _isZh ? '我的申請' : 'My requests';
+  String get punchRequestsEmpty => _isZh ? '還沒有申請紀錄' : 'No requests yet';
+  String get punchNewRequest => _isZh ? '補其他日期' : 'Another date';
+  String get punchMissingOut => _isZh ? '缺下班卡' : 'no clock-out';
+  String get punchInProgress => _isZh ? '上班中' : 'in progress';
+  String get punchNextDay => _isZh ? '（隔日）' : ' (+1)';
+  String get punchReload => _isZh ? '重新載入' : 'Reload';
+  String get punchWithdraw => _isZh ? '撤回' : 'Withdraw';
+  String get punchWithdrawConfirm =>
+      _isZh ? '確定要撤回這筆申請嗎？' : 'Withdraw this request?';
+  String get punchCancel => _isZh ? '取消' : 'Cancel';
+  String punchNote(String note) => _isZh ? '說明：$note' : 'Note: $note';
+  String get punchStatusPending => _isZh ? '待簽核' : 'Pending';
+  String get punchStatusApproved => _isZh ? '已核准' : 'Approved';
+  String get punchStatusRejected => _isZh ? '已駁回' : 'Rejected';
+  String get punchStatusWithdrawn => _isZh ? '已撤回' : 'Withdrawn';
+  String get punchStatusRevoked => _isZh ? '核准已撤銷' : 'Approval revoked';
+
+  String get punchFormTitle => _isZh ? '申請補打卡' : 'Request a correction';
+  String get punchFormNotice => _isZh
+      ? '送出後需經管理員核准，原本的打卡紀錄不會被改寫。'
+      : 'Needs admin approval. Your recorded punches are kept as they are.';
+  String get punchFormDate => _isZh ? '日期' : 'Date';
+  String get punchFormTarget => _isZh ? '要更正的班次' : 'Shift to correct';
+  String get punchFormNewShift =>
+      _isZh ? '新增一段漏打的班次' : 'Add a shift I did not punch';
+  String get punchFormClockIn => _isZh ? '上班時間' : 'Clock-in';
+  String get punchFormClockOut => _isZh ? '下班時間' : 'Clock-out';
+  String get punchFormPick => _isZh ? '請選擇' : 'Select';
+  String get punchFormNextDay =>
+      _isZh ? '下班時間是隔天' : 'Clock-out is on the next day';
+  String get punchFormReason => _isZh ? '理由（必填）' : 'Reason (required)';
+  String get punchFormSubmit => _isZh ? '送出申請' : 'Submit';
+  String get punchFormPending => _isZh
+      ? '這一天已有待簽核的申請，請先撤回再重新申請。'
+      : 'This date already has a pending request. Withdraw it first.';
+  String get punchFormInvalid => _isZh
+      ? '時間不符合規則：下班須晚於上班、不可是未來時間，且須在隔天上班時段開始之前。'
+      : 'Clock-out must be after clock-in, in the past, and before the next working day.';
+  String get punchFormSubmitted => _isZh ? '已送出，等待簽核' : 'Submitted for approval';
+
   // Force change password
   String get forceChangeTitle =>
       _isZh ? '請變更密碼' : 'Change your password';

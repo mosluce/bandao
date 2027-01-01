@@ -692,6 +692,51 @@ pub struct OrgCalendarDay {
     pub updated_at: DateTime,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PunchCorrectionStatus {
+    Pending,
+    Approved,
+    Rejected,
+    /// Taken back by the AppUser before a decision.
+    Withdrawn,
+    /// Approval undone by an admin.
+    Revoked,
+}
+
+/// An AppUser's request to correct one shift. Applied on top of the recorded
+/// punches once approved; `checkin_events` is never rewritten.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PunchCorrection {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub org_id: ObjectId,
+    pub app_user_id: ObjectId,
+    /// Org-local date of the shift.
+    pub date: NaiveDate,
+    /// The `clock_in` event whose shift is corrected. Absent adds a shift.
+    pub target_event_id: Option<ObjectId>,
+    /// What was recorded when the request was made, kept for review.
+    pub recorded_clock_in: Option<DateTime>,
+    pub recorded_clock_out: Option<DateTime>,
+    pub clock_in: DateTime,
+    pub clock_out: DateTime,
+    pub reason: String,
+    pub status: PunchCorrectionStatus,
+    #[serde(default)]
+    pub decided_at: Option<DateTime>,
+    #[serde(default)]
+    pub decided_by: Option<ObjectId>,
+    #[serde(default)]
+    pub decision_note: Option<String>,
+    #[serde(default)]
+    pub revoked_at: Option<DateTime>,
+    #[serde(default)]
+    pub revoked_by: Option<ObjectId>,
+    pub created_at: DateTime,
+    pub updated_at: DateTime,
+}
+
 // --- Org API tokens ---
 
 /// Known, closed set of capabilities an API token can be scoped to. This is

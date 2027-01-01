@@ -1,11 +1,17 @@
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:bandao_app/core/api/models/checkin_event.dart';
 import 'package:bandao_app/core/api/models/checkin_status.dart';
 import 'package:bandao_app/features/checkin/data/checkin_queue_db.dart';
+import 'package:bandao_app/features/checkin/state/checkin_queue_provider.dart';
+import 'package:bandao_app/features/checkin/state/checkin_status_provider.dart';
 import 'package:bandao_app/features/checkin/state/effective_status_provider.dart';
+
+final DateTime _now = DateTime.parse('2026-01-05T12:00:00Z');
 
 void main() {
   group('applyTransition', () {
@@ -98,14 +104,14 @@ void main() {
         currentShiftStartedAt: '2026-05-04T08:00:00+08:00',
         hasSkewWarning: false,
       );
-      final eff = reduceEffectiveStatus(serverStatus: status, queue: []);
+      final eff = reduceEffectiveStatus(serverStatus: status, queue: [], now: _now);
       expect(eff.status, AppUserCheckinStatus.onSite);
       expect(eff.currentShiftStartedAt, '2026-05-04T08:00:00+08:00');
       expect(eff.hasPendingTransition, isFalse);
     });
 
     test('null server status defaults to off_duty', () {
-      final eff = reduceEffectiveStatus(serverStatus: null, queue: []);
+      final eff = reduceEffectiveStatus(serverStatus: null, queue: [], now: _now);
       expect(eff.status, AppUserCheckinStatus.offDuty);
       expect(eff.currentShiftStartedAt, isNull);
     });
@@ -115,7 +121,7 @@ void main() {
       await _enqueue(db, eventType: 'clock_in', occurredAtClient: '2026-05-04T08:00:00+08:00');
       final rows = await db.allForUser('u1');
 
-      final eff = reduceEffectiveStatus(serverStatus: status, queue: rows);
+      final eff = reduceEffectiveStatus(serverStatus: status, queue: rows, now: _now);
       expect(eff.status, AppUserCheckinStatus.onSite);
       expect(eff.currentShiftStartedAt, '2026-05-04T08:00:00+08:00');
       expect(eff.hasPendingTransition, isTrue);
@@ -130,7 +136,7 @@ void main() {
         status: 'failed',
       );
       final rows = await db.allForUser('u1');
-      final eff = reduceEffectiveStatus(serverStatus: status, queue: rows);
+      final eff = reduceEffectiveStatus(serverStatus: status, queue: rows, now: _now);
       expect(eff.status, AppUserCheckinStatus.offDuty);
       expect(eff.hasPendingTransition, isFalse);
     });
@@ -141,7 +147,7 @@ void main() {
       await _enqueue(db, eventType: 'transfer_out', occurredAtClient: '2026-05-04T10:00:00+08:00');
       await _enqueue(db, eventType: 'transfer_in', occurredAtClient: '2026-05-04T11:00:00+08:00');
       final rows = await db.allForUser('u1');
-      final eff = reduceEffectiveStatus(serverStatus: status, queue: rows);
+      final eff = reduceEffectiveStatus(serverStatus: status, queue: rows, now: _now);
       expect(eff.status, AppUserCheckinStatus.onSite);
     });
 
@@ -159,7 +165,7 @@ void main() {
         occurredAtClient: '2026-05-04T09:00:00+08:00',
       );
       final rows = await db.allForUser('u1');
-      final eff = reduceEffectiveStatus(serverStatus: status, queue: rows);
+      final eff = reduceEffectiveStatus(serverStatus: status, queue: rows, now: _now);
       expect(eff.status, AppUserCheckinStatus.onSite);
       expect(eff.currentShiftStartedAt, '2026-05-04T09:00:00+08:00');
     });
@@ -173,11 +179,94 @@ void main() {
         status: 'sending',
       );
       final rows = await db.allForUser('u1');
-      final eff = reduceEffectiveStatus(serverStatus: status, queue: rows);
+      final eff = reduceEffectiveStatus(serverStatus: status, queue: rows, now: _now);
       expect(eff.status, AppUserCheckinStatus.onSite);
       expect(eff.hasPendingTransition, isTrue);
     });
+
+    group('shift expiry', () {
+      const open = CheckinUserStatusDto(
+        appUserId: 'u1',
+        status: AppUserCheckinStatus.onSite,
+        currentShiftStartedAt: '2026-05-04T01:00:00Z',
+        shiftExpiresAt: '2026-05-04T23:00:00Z',
+        hasSkewWarning: false,
+      );
+      EffectiveStatus at(String now, [List<QueueRow> rows = const []]) =>
+          reduceEffectiveStatus(
+            serverStatus: open,
+            queue: rows,
+            now: DateTime.parse(now),
+          );
+
+      test('ends the shift from the expiry onward', () {
+        expect(
+          at('2026-05-04T22:59:59Z').status,
+          AppUserCheckinStatus.onSite,
+        );
+        final expired = at('2026-05-04T23:00:00Z');
+        expect(expired.status, AppUserCheckinStatus.offDuty);
+        expect(expired.currentShiftStartedAt, isNull);
+      });
+
+      test('an offline clock_in after expiry starts a new shift', () async {
+        await _enqueue(
+          db,
+          eventType: 'clock_in',
+          occurredAtClient: '2026-05-05T08:55:00+08:00',
+        );
+        final eff = at('2026-05-05T02:00:00Z', await db.allForUser('u1'));
+        expect(eff.status, AppUserCheckinStatus.onSite);
+        expect(eff.currentShiftStartedAt, '2026-05-05T08:55:00+08:00');
+      });
+
+      test('a clock_out queued before expiry still counts', () async {
+        await _enqueue(
+          db,
+          eventType: 'clock_out',
+          occurredAtClient: '2026-05-04T18:00:00+08:00',
+        );
+        final eff = at('2026-05-04T12:00:00Z', await db.allForUser('u1'));
+        expect(eff.status, AppUserCheckinStatus.offDuty);
+        expect(eff.hasPendingTransition, isTrue);
+      });
+    });
   });
+
+  test('the provider switches by itself when the shift expires', () {
+    fakeAsync((async) {
+      final start = DateTime.parse('2026-05-04T22:00:00Z');
+      final container = ProviderContainer(
+        overrides: [
+          nowProvider.overrideWithValue(() => start.add(async.elapsed)),
+          checkinStatusProvider.overrideWith(_OpenShiftNotifier.new),
+          checkinQueueProvider.overrideWith((ref) => Stream.value(const [])),
+        ],
+      );
+      final seen = <AppUserCheckinStatus>[];
+      container.listen(
+        effectiveStatusProvider,
+        (_, next) => seen.add(next.status),
+        fireImmediately: true,
+      );
+      async.elapse(const Duration(minutes: 59));
+      expect(seen.last, AppUserCheckinStatus.onSite);
+      async.elapse(const Duration(minutes: 1));
+      expect(seen.last, AppUserCheckinStatus.offDuty);
+      container.dispose();
+    });
+  });
+}
+
+class _OpenShiftNotifier extends CheckinStatusNotifier {
+  @override
+  Future<CheckinUserStatusDto?> build() async => const CheckinUserStatusDto(
+        appUserId: 'u1',
+        status: AppUserCheckinStatus.onSite,
+        currentShiftStartedAt: '2026-05-04T01:00:00Z',
+        shiftExpiresAt: '2026-05-04T23:00:00Z',
+        hasSkewWarning: false,
+      );
 }
 
 CheckinUserStatusDto _server(AppUserCheckinStatus s) => CheckinUserStatusDto(

@@ -5,7 +5,7 @@
 //! once at the boundary keeps every derived duration an exact minute count.
 //! See `openspec/specs/attendance-sheet/spec.md` for the rules.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bson::oid::ObjectId;
 use chrono::{
@@ -16,7 +16,8 @@ use serde::Serialize;
 
 use crate::domain::{
     AppUser, AppUserStatus, CalendarDayKind, CheckinEvent, CheckinEventType, EventSource,
-    FixedSchedule, LateCountFrom, OrgCalendarDay, WorkScheduleVersion,
+    FixedSchedule, HourMinute, LateCountFrom, OrgCalendarDay, PunchCorrection,
+    PunchCorrectionStatus, WorkScheduleVersion,
 };
 
 /// Shift length limit when the following day has no schedule to derive a
@@ -33,6 +34,10 @@ fn to_minute(at: bson::DateTime) -> i64 {
     at.timestamp_millis().div_euclid(MILLIS_PER_MINUTE)
 }
 
+fn from_minute(minute: i64) -> bson::DateTime {
+    bson::DateTime::from_millis(minute * MILLIS_PER_MINUTE)
+}
+
 pub fn local_date(tz: Tz, at: bson::DateTime) -> NaiveDate {
     local_date_of_minute(tz, to_minute(at))
 }
@@ -41,7 +46,7 @@ fn local_date_of_minute(tz: Tz, minute: i64) -> NaiveDate {
     local_datetime(tz, minute).date_naive()
 }
 
-pub fn local_datetime(tz: Tz, minute: i64) -> DateTime<Tz> {
+fn local_datetime(tz: Tz, minute: i64) -> DateTime<Tz> {
     DateTime::<Utc>::from_timestamp(minute * 60, 0)
         .unwrap_or_default()
         .with_timezone(&tz)
@@ -65,7 +70,22 @@ fn local_to_minute(tz: Tz, date: NaiveDate, minute_of_day: i64) -> i64 {
 }
 
 pub fn local_midnight(tz: Tz, date: NaiveDate) -> bson::DateTime {
-    bson::DateTime::from_millis(local_to_minute(tz, date, 0) * MILLIS_PER_MINUTE)
+    from_minute(local_to_minute(tz, date, 0))
+}
+
+pub fn local_time(tz: Tz, date: NaiveDate, time: HourMinute) -> bson::DateTime {
+    from_minute(local_to_minute(tz, date, time.minutes()))
+}
+
+/// Local wall time with offset, minute precision.
+pub fn format_local(tz: Tz, at: bson::DateTime) -> String {
+    format_minute(tz, to_minute(at))
+}
+
+fn format_minute(tz: Tz, minute: i64) -> String {
+    local_datetime(tz, minute)
+        .format("%Y-%m-%dT%H:%M:%S%:z")
+        .to_string()
 }
 
 /// Calendar month, resolved to its first and last dates.
@@ -145,6 +165,16 @@ pub fn shift_cutoff(
     }
 }
 
+/// [`shift_cutoff`] for callers holding stored instants.
+pub fn shift_expires_at(
+    tz: Tz,
+    versions: &[WorkScheduleVersion],
+    app_user_id: ObjectId,
+    clock_in: bson::DateTime,
+) -> bson::DateTime {
+    from_minute(shift_cutoff(tz, versions, app_user_id, to_minute(clock_in)))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShiftEnd {
     Closed { at: i64, forced: bool },
@@ -154,8 +184,21 @@ enum ShiftEnd {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shift {
+    /// The recorded `clock_in`; absent for a shift added by a correction.
+    event_id: Option<ObjectId>,
     clock_in: i64,
     end: ShiftEnd,
+    corrected: bool,
+}
+
+impl Shift {
+    fn overlaps(&self, from: i64, to: i64) -> bool {
+        match self.end {
+            ShiftEnd::Closed { at, .. } => self.clock_in < to && from < at,
+            ShiftEnd::InProgress => self.clock_in < to,
+            ShiftEnd::Missing => (from..to).contains(&self.clock_in),
+        }
+    }
 }
 
 /// `events` must be one AppUser's clock events in ascending client time.
@@ -180,9 +223,143 @@ fn pair_shifts(events: &[&CheckinEvent], now: i64, cutoff_for: impl Fn(i64) -> i
             None if now < cutoff => ShiftEnd::InProgress,
             _ => ShiftEnd::Missing,
         };
-        shifts.push(Shift { clock_in, end });
+        shifts.push(Shift {
+            event_id: Some(event.id),
+            clock_in,
+            end,
+            corrected: false,
+        });
     }
     shifts
+}
+
+/// Apply approved corrections in decision order. One that would overlap
+/// another shift is left out and its date returned, so a punch synced after
+/// the approval can never be counted twice.
+fn apply_corrections(
+    shifts: &mut Vec<Shift>,
+    corrections: &[&PunchCorrection],
+) -> HashSet<NaiveDate> {
+    let mut conflicts = HashSet::new();
+    for c in corrections {
+        if c.status != PunchCorrectionStatus::Approved {
+            continue;
+        }
+        let (from, to) = (to_minute(c.clock_in), to_minute(c.clock_out));
+        let target = c
+            .target_event_id
+            .map(|id| shifts.iter().position(|s| s.event_id == Some(id)));
+        let blocked = shifts
+            .iter()
+            .enumerate()
+            .any(|(i, s)| target != Some(Some(i)) && s.overlaps(from, to));
+        if blocked || target == Some(None) {
+            conflicts.insert(c.date);
+            continue;
+        }
+        let corrected = Shift {
+            event_id: c.target_event_id,
+            clock_in: from,
+            end: ShiftEnd::Closed {
+                at: to,
+                forced: false,
+            },
+            corrected: true,
+        };
+        match target.flatten() {
+            Some(i) => shifts[i] = corrected,
+            None => shifts.push(corrected),
+        }
+    }
+    shifts.sort_by_key(|s| s.clock_in);
+    conflicts
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordedShiftState {
+    Closed,
+    InProgress,
+    MissingClockOut,
+}
+
+/// A shift as punched, before corrections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordedShift {
+    pub clock_in_event_id: ObjectId,
+    pub date: NaiveDate,
+    pub clock_in: bson::DateTime,
+    pub clock_out: Option<bson::DateTime>,
+    pub state: RecordedShiftState,
+    /// Replaced by an approved correction.
+    pub corrected: bool,
+}
+
+/// One AppUser's punches and corrections over a period.
+pub struct ShiftLog<'a> {
+    pub tz: Tz,
+    pub now: bson::DateTime,
+    pub versions: &'a [WorkScheduleVersion],
+    pub app_user_id: ObjectId,
+    /// Ascending client time.
+    pub events: &'a [&'a CheckinEvent],
+    pub corrections: &'a [&'a PunchCorrection],
+}
+
+impl ShiftLog<'_> {
+    fn pair(&self) -> Vec<Shift> {
+        pair_shifts(self.events, to_minute(self.now), |clock_in| {
+            shift_cutoff(self.tz, self.versions, self.app_user_id, clock_in)
+        })
+    }
+
+    pub fn recorded(&self) -> Vec<RecordedShift> {
+        let recorded = self.pair();
+        let mut corrected = recorded.clone();
+        apply_corrections(&mut corrected, self.corrections);
+        recorded
+            .iter()
+            .filter_map(|shift| {
+                let (clock_out, state) = match shift.end {
+                    ShiftEnd::Closed { at, .. } => {
+                        (Some(from_minute(at)), RecordedShiftState::Closed)
+                    }
+                    ShiftEnd::InProgress => (None, RecordedShiftState::InProgress),
+                    ShiftEnd::Missing => (None, RecordedShiftState::MissingClockOut),
+                };
+                Some(RecordedShift {
+                    clock_in_event_id: shift.event_id?,
+                    date: local_date_of_minute(self.tz, shift.clock_in),
+                    clock_in: from_minute(shift.clock_in),
+                    clock_out,
+                    state,
+                    corrected: corrected
+                        .iter()
+                        .any(|s| s.corrected && s.event_id == shift.event_id),
+                })
+            })
+            .collect()
+    }
+
+    /// Whether approving `candidate` now would take effect without touching
+    /// another shift, an unfinished one, or one that is already corrected.
+    pub fn accepts(&self, candidate: &PunchCorrection) -> bool {
+        let mut shifts = self.pair();
+        apply_corrections(&mut shifts, self.corrections);
+        if let Some(id) = candidate.target_event_id {
+            let replaceable = shifts
+                .iter()
+                .any(|s| s.event_id == Some(id) && !s.corrected && s.end != ShiftEnd::InProgress);
+            if !replaceable {
+                return false;
+            }
+        }
+        let candidate = PunchCorrection {
+            status: PunchCorrectionStatus::Approved,
+            ..candidate.clone()
+        };
+        apply_corrections(&mut shifts, &[&candidate]).is_empty()
+    }
 }
 
 fn overlap(a: (i64, i64), b: (i64, i64)) -> i64 {
@@ -249,6 +426,10 @@ pub struct AttendanceDay {
     pub forced_clock_out: bool,
     pub in_progress: bool,
     pub pending: bool,
+    /// At least one shift comes from an approved correction.
+    pub corrected: bool,
+    /// An approved correction was left out because it overlaps other punches.
+    pub correction_conflict: bool,
     #[serde(skip)]
     pub has_shift: bool,
 }
@@ -312,16 +493,23 @@ pub struct MonthContext<'a> {
 
 /// Evaluate one AppUser's month. `events` must be that AppUser's clock events
 /// in ascending client time, from month start through [`LOOKAHEAD_HOURS`]
-/// past month end.
+/// past month end; `corrections` cover the same period in decision order.
 pub fn evaluate_month(
     ctx: &MonthContext<'_>,
     user: &AppUser,
     events: &[&CheckinEvent],
+    corrections: &[&PunchCorrection],
 ) -> UserAttendance {
-    let now = to_minute(ctx.now);
-    let shifts = pair_shifts(events, now, |clock_in| {
-        shift_cutoff(ctx.tz, ctx.versions, user.id, clock_in)
-    });
+    let mut shifts = ShiftLog {
+        tz: ctx.tz,
+        now: ctx.now,
+        versions: ctx.versions,
+        app_user_id: user.id,
+        events,
+        corrections,
+    }
+    .pair();
+    let conflicts = apply_corrections(&mut shifts, corrections);
     let mut by_date: HashMap<NaiveDate, Vec<Shift>> = HashMap::new();
     for shift in shifts {
         by_date
@@ -335,7 +523,10 @@ pub fn evaluate_month(
         .days()
         .map(|date| {
             let shifts = by_date.get(&date).map_or(&[][..], Vec::as_slice);
-            evaluate_day(ctx, user, date, shifts)
+            AttendanceDay {
+                correction_conflict: conflicts.contains(&date),
+                ..evaluate_day(ctx, user, date, shifts)
+            }
         })
         .collect();
     let totals = AttendanceTotals::from_days(&days);
@@ -387,11 +578,7 @@ fn evaluate_day(
     };
 
     let scheduled = schedule.map(|s| ScheduledDay::new(ctx.tz, date, s));
-    let format = |minute: i64| {
-        local_datetime(ctx.tz, minute)
-            .format("%Y-%m-%dT%H:%M:%S%:z")
-            .to_string()
-    };
+    let format = |minute: i64| format_minute(ctx.tz, minute);
 
     let mut day = AttendanceDay {
         date,
@@ -412,6 +599,8 @@ fn evaluate_day(
         forced_clock_out: false,
         in_progress: false,
         pending: date > today || (date == today && shifts.is_empty()),
+        corrected: shifts.iter().any(|s| s.corrected),
+        correction_conflict: false,
         has_shift: !shifts.is_empty(),
     };
 
@@ -461,9 +650,7 @@ fn evaluate_day(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{
-        AppUserAuthSource, EventInitiatorKind, EventLocation, GeoPoint, HourMinute,
-    };
+    use crate::domain::{AppUserAuthSource, EventInitiatorKind, EventLocation, GeoPoint};
 
     const TPE: Tz = chrono_tz::Asia::Taipei;
 
@@ -570,6 +757,7 @@ mod tests {
         versions: Vec<WorkScheduleVersion>,
         calendar: Vec<(&'static str, CalendarDayKind)>,
         events: Vec<CheckinEvent>,
+        corrections: Vec<PunchCorrection>,
     }
 
     impl Case {
@@ -582,6 +770,7 @@ mod tests {
                 versions: vec![version(None, "2026-01-01", Some(schedule()))],
                 calendar: vec![],
                 events,
+                corrections: vec![],
             }
         }
 
@@ -613,7 +802,25 @@ mod tests {
                 versions: &self.versions,
                 calendar: &calendar,
             };
-            evaluate_month(&ctx, &self.user, &self.events.iter().collect::<Vec<_>>())
+            evaluate_month(
+                &ctx,
+                &self.user,
+                &self.events.iter().collect::<Vec<_>>(),
+                &self.corrections.iter().collect::<Vec<_>>(),
+            )
+        }
+
+        /// Whether `candidate` could be approved on top of this case.
+        fn accepts(&self, candidate: &PunchCorrection) -> bool {
+            ShiftLog {
+                tz: TPE,
+                now: at(self.now),
+                versions: &self.versions,
+                app_user_id: self.user.id,
+                events: &self.events.iter().collect::<Vec<_>>(),
+                corrections: &self.corrections.iter().collect::<Vec<_>>(),
+            }
+            .accepts(candidate)
         }
 
         fn day(&self, date: &str) -> AttendanceDay {
@@ -954,6 +1161,154 @@ mod tests {
                 missing_clock_outs: 1,
                 no_record_days: 19,
             }
+        );
+    }
+
+    // --- corrections ---
+
+    fn correction(target: Option<&CheckinEvent>, from: &str, to: &str) -> PunchCorrection {
+        PunchCorrection {
+            id: ObjectId::new(),
+            org_id: ObjectId::new(),
+            app_user_id: ObjectId::new(),
+            date: d(&from[..10]),
+            target_event_id: target.map(|e| e.id),
+            recorded_clock_in: None,
+            recorded_clock_out: None,
+            clock_in: at(from),
+            clock_out: at(to),
+            reason: "forgot".into(),
+            status: PunchCorrectionStatus::Approved,
+            decided_at: None,
+            decided_by: None,
+            decision_note: None,
+            revoked_at: None,
+            revoked_by: None,
+            created_at: at(from),
+            updated_at: at(from),
+        }
+    }
+
+    #[test]
+    fn correcting_a_missing_clock_out() {
+        let mut case = Case::new(vec![clock_in("2027-01-04 09:00:00")]);
+        let mut fix = correction(
+            Some(&case.events[0]),
+            "2027-01-04 09:00:00",
+            "2027-01-04 18:00:00",
+        );
+        assert!(case.accepts(&fix));
+
+        fix.status = PunchCorrectionStatus::Pending;
+        case.corrections = vec![fix];
+        let day = case.day("2027-01-04");
+        assert_eq!((day.missing_clock_outs, day.corrected), (1, false));
+
+        case.corrections[0].status = PunchCorrectionStatus::Approved;
+        let day = case.day("2027-01-04");
+        assert_eq!((day.worked_minutes, day.missing_clock_outs), (480, 0));
+        assert!(day.corrected && !day.correction_conflict);
+
+        // A corrected shift needs its approval revoked before another change.
+        let again = correction(
+            Some(&case.events[0]),
+            "2027-01-04 09:00:00",
+            "2027-01-04 17:00:00",
+        );
+        assert!(!case.accepts(&again));
+    }
+
+    #[test]
+    fn correcting_a_late_clock_in() {
+        let mut case = Case::new(vec![
+            clock_in("2027-01-04 14:00:00"),
+            clock_out("2027-01-04 18:00:00"),
+        ]);
+        case.corrections = vec![correction(
+            Some(&case.events[0]),
+            "2027-01-04 09:00:00",
+            "2027-01-04 18:00:00",
+        )];
+        let day = case.day("2027-01-04");
+        assert_eq!((day.late_minutes, day.worked_minutes), (0, 480));
+        assert_eq!(day.missing_clock_outs, 0);
+    }
+
+    #[test]
+    fn adding_a_shift_to_an_empty_day() {
+        let mut case = Case::new(vec![]);
+        assert!(case.day("2027-01-04").no_record);
+        case.corrections = vec![correction(
+            None,
+            "2027-01-04 09:00:00",
+            "2027-01-04 17:30:00",
+        )];
+        let day = case.day("2027-01-04");
+        assert!(!day.no_record && day.corrected);
+        assert_eq!((day.worked_minutes, day.early_leave_minutes), (450, 30));
+    }
+
+    #[test]
+    fn a_correction_replaces_a_forced_clock_out() {
+        let mut case = Case::new(vec![
+            clock_in("2027-01-04 09:00:00"),
+            event(
+                CheckinEventType::ClockOut,
+                "2027-01-04 23:00:00",
+                EventSource::AdminForce,
+            ),
+        ]);
+        case.corrections = vec![correction(
+            Some(&case.events[0]),
+            "2027-01-04 09:00:00",
+            "2027-01-04 17:00:00",
+        )];
+        let day = case.day("2027-01-04");
+        assert!(!day.forced_clock_out);
+        assert_eq!(day.early_leave_minutes, 60);
+    }
+
+    #[test]
+    fn overlapping_corrections_are_never_counted_twice() {
+        let add = |from, to| correction(None, from, to);
+        let mut case = Case::new(vec![
+            clock_in("2027-01-04 09:00:00"),
+            clock_out("2027-01-04 12:00:00"),
+        ]);
+        assert!(!case.accepts(&add("2027-01-04 11:59:00", "2027-01-04 18:00:00")));
+        // Touching the previous shift is not an overlap.
+        assert!(case.accepts(&add("2027-01-04 12:00:00", "2027-01-04 18:00:00")));
+
+        case.corrections = vec![add("2027-01-04 08:00:00", "2027-01-04 18:00:00")];
+        let day = case.day("2027-01-04");
+        assert_eq!(day.worked_minutes, 180);
+        assert!(day.correction_conflict && !day.corrected);
+    }
+
+    #[test]
+    fn open_and_unknown_shifts_cannot_be_corrected() {
+        let mut case = Case::new(vec![clock_in("2027-01-04 14:00:00")]);
+        case.now = "2027-01-04 19:00:00";
+        let fix = |target| correction(target, "2027-01-04 09:00:00", "2027-01-04 18:00:00");
+        assert!(!case.accepts(&fix(Some(&case.events[0]))));
+        assert!(!case.accepts(&fix(None)));
+        assert!(!case.accepts(&fix(Some(&clock_in("2027-01-04 09:00:00")))));
+    }
+
+    #[test]
+    fn local_times_follow_daylight_saving() {
+        let ny = chrono_tz::America::New_York;
+        let hours = |date: &str| {
+            let at = |t: &str| to_minute(local_time(ny, d(date), hm(t)));
+            (at("09:00") - at("00:00")) / 60
+        };
+        assert_eq!(
+            (
+                hours("2027-03-14"),
+                hours("2027-11-07"),
+                hours("2027-06-01")
+            ),
+            (8, 10, 9)
         );
     }
 

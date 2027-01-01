@@ -25,6 +25,7 @@ use crate::handlers::checkin_dto::{
     BoardAppUserDto, CheckinEventDto, CheckinUserBoardRowDto, ForceCheckoutRequest, OrgSettingsDto,
     UpdateOrgSettingsRequest,
 };
+use crate::services::open_shift::OpenShiftRule;
 use crate::state::AppState;
 
 const REASON_MAX: usize = 240;
@@ -54,6 +55,9 @@ pub async fn list_users(
     let mut status_by_user: HashMap<ObjectId, CheckinUserStatus> =
         statuses.into_iter().map(|s| (s.app_user_id, s)).collect();
 
+    let rule = load_open_shift_rule(&state, active.org_id).await?;
+    let now = DateTime::now();
+
     let mut rows = Vec::with_capacity(users.len());
     for user in &users {
         let status_row = match status_by_user.remove(&user.id) {
@@ -72,6 +76,7 @@ pub async fn list_users(
                 }
             }
         };
+        let status_row = rule.effective(status_row, now);
         let last_event = match status_row.last_event_id {
             Some(id) => state.db.checkin_events.find_by_id(id).await?,
             None => None,
@@ -80,6 +85,16 @@ pub async fn list_users(
     }
 
     Ok(Json(rows))
+}
+
+async fn load_open_shift_rule(state: &AppState, org_id: ObjectId) -> ApiResult<OpenShiftRule> {
+    let org = state
+        .db
+        .orgs
+        .find_by_id(org_id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    OpenShiftRule::load(&state.db, &org).await
 }
 
 fn build_board_row(
@@ -182,7 +197,10 @@ pub async fn force_checkout(
         .find(user.id)
         .await?
         .ok_or(ApiError::NotOnDuty)?;
-    if matches!(status_row.status, AppUserCheckinStatus::OffDuty) {
+    let rule = load_open_shift_rule(&state, active.org_id).await?;
+    if status_row.status == AppUserCheckinStatus::OffDuty
+        || rule.is_expired(&status_row, DateTime::now())
+    {
         return Err(ApiError::NotOnDuty);
     }
 
@@ -243,7 +261,14 @@ pub async fn force_checkout(
     let updated = state
         .db
         .checkin_user_status
-        .update_to(user.id, prior_status, new_status, None, event.id)
+        .update_to(
+            user.id,
+            prior_status,
+            status_row.last_event_id,
+            new_status,
+            None,
+            event.id,
+        )
         .await?;
     let updated_status = match updated {
         Some(s) => s,
@@ -258,7 +283,8 @@ pub async fn force_checkout(
 
     let event_dto = CheckinEventDto::from_event(&event);
     let status_dto = crate::handlers::checkin_dto::CheckinUserStatusDto::from_status(
-        &updated_status,
+        &rule,
+        updated_status,
         Some(&event),
     );
     Ok(Json(
@@ -298,14 +324,19 @@ pub async fn update_settings(
     // same, and the admin mental model "settings are locked while workers
     // are on shift" reads cleanest as a single rule.
     if req.transfer_enabled.is_some() || req.location_tracking_enabled.is_some() {
+        let rule = load_open_shift_rule(&state, active.org_id).await?;
+        let now = DateTime::now();
         let on_duty_count = state
             .db
             .checkin_user_status
-            .count_on_duty_in_org(active.org_id)
-            .await?;
+            .list_by_org(active.org_id)
+            .await?
+            .into_iter()
+            .filter(|row| row.status != AppUserCheckinStatus::OffDuty && !rule.is_expired(row, now))
+            .count();
         if on_duty_count > 0 {
             return Err(ApiError::StateLocked {
-                on_duty_count: on_duty_count.min(u32::MAX as u64) as u32,
+                on_duty_count: on_duty_count.min(u32::MAX as usize) as u32,
             });
         }
     }

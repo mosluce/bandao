@@ -57,6 +57,7 @@ class Org {
     required this.ownerId,
     required this.timezone,
     required this.checkin,
+    this.attendanceEnabled = false,
     this.slug,
     this.slugChangedAt,
   });
@@ -67,6 +68,9 @@ class Org {
   final String ownerId;
   final String timezone;
   final OrgCheckin checkin;
+
+  /// Older servers omit it, which means the feature does not exist there.
+  final bool attendanceEnabled;
   final String? slug;
   final String? slugChangedAt;
 
@@ -78,6 +82,9 @@ class Org {
       ownerId: json['owner_id'] as String,
       timezone: json['timezone'] as String,
       checkin: OrgCheckin.fromJson(json['checkin'] as Map<String, dynamic>),
+      attendanceEnabled: (json['attendance']
+              as Map<String, dynamic>?)?['enabled'] as bool? ??
+          false,
       slug: json['slug'] as String?,
       slugChangedAt: json['slug_changed_at'] as String?,
     );
@@ -90,6 +97,7 @@ class Org {
         'owner_id': ownerId,
         'timezone': timezone,
         'checkin': checkin.toJson(),
+        'attendance': <String, dynamic>{'enabled': attendanceEnabled},
         if (slug != null) 'slug': slug,
         if (slugChangedAt != null) 'slug_changed_at': slugChangedAt,
       };
@@ -101,6 +109,7 @@ class Org {
     String? ownerId,
     String? timezone,
     OrgCheckin? checkin,
+    bool? attendanceEnabled,
     String? slug,
     String? slugChangedAt,
   }) {
@@ -111,6 +120,7 @@ class Org {
       ownerId: ownerId ?? this.ownerId,
       timezone: timezone ?? this.timezone,
       checkin: checkin ?? this.checkin,
+      attendanceEnabled: attendanceEnabled ?? this.attendanceEnabled,
       slug: slug ?? this.slug,
       slugChangedAt: slugChangedAt ?? this.slugChangedAt,
     );
@@ -126,6 +136,7 @@ class Org {
         other.ownerId == ownerId &&
         other.timezone == timezone &&
         other.checkin == checkin &&
+        other.attendanceEnabled == attendanceEnabled &&
         other.slug == slug &&
         other.slugChangedAt == slugChangedAt;
   }
@@ -138,6 +149,7 @@ class Org {
         ownerId,
         timezone,
         checkin,
+        attendanceEnabled,
         slug,
         slugChangedAt,
       );

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../features/attendance/presentation/punch_corrections_screen.dart';
 import '../features/auth/presentation/server_config_screen.dart';
 import '../features/auth/presentation/force_password_change_screen.dart';
 import '../features/auth/presentation/home_screen.dart';
@@ -24,6 +25,7 @@ class AppRoutes {
   static const String home = '/';
   static const String history = '/history';
   static const String trajectory = '/trajectory';
+  static const String punchCorrections = '/punch-corrections';
   static const String serverConfig = '/server-config';
 }
 
@@ -69,6 +71,11 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.serverConfig,
         builder: (BuildContext context, GoRouterState state) =>
             const ServerConfigScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.punchCorrections,
+        builder: (BuildContext context, GoRouterState state) =>
+            const PunchCorrectionsScreen(),
       ),
       // Authenticated top-level shell. Three persistent tabs:
       //   /          -> 首頁 (home)

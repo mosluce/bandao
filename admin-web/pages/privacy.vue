@@ -8,7 +8,7 @@ definePageMeta({ layout: false })
 // Bump LAST_UPDATED_AT only when the policy text actually changes — NOT
 // on routine redeploys. The date should reflect when the policy itself
 // was edited, not the bundle build time.
-const LAST_UPDATED_AT = '2026-12-31'
+const LAST_UPDATED_AT = '2027-01-01'
 const PLATFORM_CONTACT_EMAIL = 'support@ccmos.tw'
 </script>
 
@@ -46,6 +46,9 @@ const PLATFORM_CONTACT_EMAIL = 'support@ccmos.tw'
           </li>
           <li>
             <span class="font-medium">出勤統計</span>：若您所屬組織開啟「出勤表」功能，本平台會依您的打卡紀錄，以及組織設定的上下班時間、休假日與您的出勤起訖日，計算每日與每月的工時、遲到、早退、班外時間、缺下班卡與無打卡紀錄，供組織的 admin 查看與匯出。統計於查詢時即時計算，本平台不另外保存計算結果。
+          </li>
+          <li>
+            <span class="font-medium">補打卡申請</span>：若您所屬組織開啟「出勤表」功能，您可以申請補打卡。本平台會保存您填寫的日期、上下班時間與申請理由，以及簽核結果、簽核時間與簽核人，供組織的 admin 簽核與查核。核准後會用於計算出勤統計，您原本的打卡紀錄不會被改寫。
           </li>
           <li>
             <span class="font-medium">位置軌跡</span>：若您所屬組織開啟「定位追蹤」功能，工作期間您的裝置會每分鐘記錄一次位置（同時須移動超過 100 公尺才會儲存），用以協助雇主了解現場狀況。下班後不再記錄。

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../l10n/app_localizations.dart';
+import '../../attendance/presentation/punch_corrections_entry.dart';
+import '../../attendance/state/attendance_provider.dart';
 import '../../checkin/presentation/background_sync_tip.dart';
 import '../../checkin/presentation/checkin_label_field.dart';
 import '../../checkin/presentation/home_buttons.dart';
@@ -60,6 +62,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       // a login event, so the handover wipe does NOT run from this path.
       ref.read(authProvider.notifier).refreshMe();
       ref.read(checkinStatusProvider.notifier).refresh();
+      ref.invalidate(attendanceProvider);
     }
   }
 
@@ -224,6 +227,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                           const SizedBox(height: 12),
                           const HomeButtons(),
                           const SizedBox(height: 16),
+                          const PunchCorrectionsEntry(),
                           const TodaySummaryCard(),
                           const SizedBox(height: 16),
                           Wrap(
