@@ -46,13 +46,12 @@ MongoDB collection. Each document SHALL carry `org_id`, `app_user_id`,
 client's wall-clock); `occurred_at_server` SHALL be set by the server at
 the moment of insertion (UTC, monotonic on the server side).
 
-The system SHALL NOT install a TTL index on `location_pings`. Location
-pings SHALL be retained indefinitely until a future rotation/archival
-mechanism (not part of this change) is introduced. This is a deliberate,
-temporary state: MongoDB TTL indexes apply to an entire collection, so
-retention could not be relaxed only for legacy-imported pings (see
-`legacy-checkin-backfill`) without also removing the previous 90-day
-expiry for all pings.
+The system SHALL automatically delete every location ping once 90 days have
+passed since its `occurred_at_client`, using a TTL index on that field. The
+rule SHALL apply equally to live and legacy-imported pings. Deletion runs in
+the background and MAY lag the expiry moment. Startup SHALL replace an
+existing `location_pings_ttl` index whose definition differs. Checkin events
+SHALL NOT be affected.
 
 #### Scenario: Ping insert sets both timestamps
 
@@ -61,11 +60,29 @@ expiry for all pings.
 - **AND** `occurred_at_server` is the server's `DateTime::now()` at insert time
 - **AND** the two timestamps are within seconds of each other for clients with correctly-set clocks
 
-#### Scenario: Pings older than 90 days are not deleted
+#### Scenario: Expired pings are deleted
 
-- **GIVEN** a `location_pings` document with `occurred_at_server` set to a moment more than 90 days in the past
-- **WHEN** MongoDB's background processes run
-- **THEN** the document remains in the collection (no TTL index removes it)
+- **GIVEN** a `location_pings` document whose `occurred_at_client` is more than 90 days in the past
+- **WHEN** MongoDB's TTL process runs
+- **THEN** the document is removed, whether it was submitted live or imported
+
+#### Scenario: Late sync does not extend retention
+
+- **GIVEN** a ping with `occurred_at_client` 91 days ago and `occurred_at_server` one day ago
+- **WHEN** MongoDB's TTL process runs
+- **THEN** the document is removed
+
+#### Scenario: Recent pings are kept
+
+- **GIVEN** a ping with `occurred_at_client` 89 days ago
+- **WHEN** MongoDB's TTL process runs
+- **THEN** the document remains
+
+#### Scenario: Outdated index definition is replaced
+
+- **GIVEN** a database whose `location_pings_ttl` index is keyed on `occurred_at_server`
+- **WHEN** the API starts
+- **THEN** startup succeeds and the index is keyed on `occurred_at_client`
 
 ### Requirement: AppUser may submit a batch of 1–100 pings via POST /app/checkin/locations
 
@@ -186,9 +203,9 @@ SHALL be included. Multiple filters compose with AND.
 When either `from` or `to` is supplied the system SHALL validate the
 range using the same rules as the export endpoint: parse failures or
 `to < from` or span exceeding 90 days SHALL return `INVALID_RANGE` (HTTP
-400). `from` being more than 90 days in the past is no longer a rejection
-condition — `location_pings` no longer has a TTL, so legacy-imported pings
-can be older than 90 days and must remain readable. Either side may be
+400). `from` being more than 90 days in the past SHALL NOT
+be a rejection condition on its own; expired pings are simply absent from
+the results. Either side may be
 omitted; absent sides skip their respective check.
 
 The path's `:id` SHALL identify an AppUser whose Org matches the
@@ -362,3 +379,4 @@ The response body SHALL be the same `LocationPingDto` shape as the admin list en
 
 - **WHEN** an unauthenticated request hits `GET /app/checkin/me/locations`
 - **THEN** the response is `401 Unauthorized`
+

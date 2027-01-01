@@ -11,5 +11,5 @@
 
 ## 3. Production rollout
 
-- [ ] 3.1 Confirm with a read-only count that the target database has no expired pings
-- [ ] 3.2 Deploy and verify the index exists
+- [x] 3.1 Confirm with a read-only count that the target database has no expired pings
+- [x] 3.2 Deploy and verify the index exists
