@@ -195,6 +195,30 @@ impl CheckinEventRepository {
         Ok(out)
     }
 
+    /// One AppUser's `clock_in`/`clock_out` events in `[from, to)`, ascending.
+    pub async fn list_clock_events_by_app_user(
+        &self,
+        app_user_id: ObjectId,
+        from: DateTime,
+        to: DateTime,
+    ) -> ApiResult<Vec<CheckinEvent>> {
+        let event_types = bson::to_bson(&[CheckinEventType::ClockIn, CheckinEventType::ClockOut])?;
+        let mut cursor = self
+            .coll
+            .find(doc! {
+                "app_user_id": app_user_id,
+                "event_type": { "$in": event_types },
+                "occurred_at_client": { "$gte": from, "$lt": to },
+            })
+            .sort(doc! { "occurred_at_client": 1 })
+            .await?;
+        let mut out = Vec::new();
+        while cursor.advance().await? {
+            out.push(cursor.deserialize_current()?);
+        }
+        Ok(out)
+    }
+
     /// Used by the startup repair task to pull every AppUser's latest event
     /// in one query path. Listed in tasks 1.7 as `list_by_app_user_after`
     /// — kept here for parity though the repair task uses `latest_for_app_user`.

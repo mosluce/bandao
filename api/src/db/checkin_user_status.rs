@@ -83,24 +83,17 @@ impl CheckinUserStatusRepository {
         Ok(out)
     }
 
-    /// Count AppUsers in `org_id` whose status is anything other than
-    /// `off_duty`. Used by the state-lock guard on `PATCH /orgs/me/settings`.
-    pub async fn count_on_duty_in_org(&self, org_id: ObjectId) -> ApiResult<u64> {
-        let off = bson::to_bson(&AppUserCheckinStatus::OffDuty)?;
-        Ok(self
-            .coll
-            .count_documents(doc! { "org_id": org_id, "status": { "$ne": off } })
-            .await?)
-    }
-
-    /// Conditional state transition. Returns `None` when the prior status
-    /// doesn't match (race lost) so the caller can roll back the event row
-    /// and emit `INVALID_TRANSITION`. Sets `current_shift_started_at` and
-    /// `last_event_id` per the caller's plan.
+    /// Conditional state transition. Returns `None` when the prior status or
+    /// last event doesn't match (race lost) so the caller can roll back the
+    /// event row and emit `INVALID_TRANSITION`. The last event is compared too
+    /// because clocking in on an expired shift leaves the status unchanged.
+    /// Sets `current_shift_started_at` and `last_event_id` per the caller's
+    /// plan.
     pub async fn update_to(
         &self,
         app_user_id: ObjectId,
         expected_prior: AppUserCheckinStatus,
+        expected_last_event_id: Option<ObjectId>,
         new_status: AppUserCheckinStatus,
         current_shift_started_at: Option<DateTime>,
         last_event_id: ObjectId,
@@ -133,7 +126,11 @@ impl CheckinUserStatusRepository {
         let result = self
             .coll
             .find_one_and_update(
-                doc! { "_id": app_user_id, "status": prior_bson },
+                doc! {
+                    "_id": app_user_id,
+                    "status": prior_bson,
+                    "last_event_id": expected_last_event_id,
+                },
                 doc! { "$set": set },
             )
             .return_document(ReturnDocument::After)

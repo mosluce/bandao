@@ -9,12 +9,13 @@ interface NavItem {
 
 const auth = useAuth()
 const joinRequests = useJoinRequests()
+const corrections = usePunchCorrections()
 const router = useRouter()
 
 const sidebarOpen = ref(false)
 
 const pendingJoinCount = ref(0)
-let pendingJoinTimer: ReturnType<typeof setInterval> | null = null
+let badgeTimer: ReturnType<typeof setInterval> | null = null
 
 async function refreshPendingJoinCount() {
   if (!auth.isAdmin.value || !auth.currentOrg.value) {
@@ -35,18 +36,41 @@ watch(
   { immediate: true },
 )
 
+const canReviewAttendance = computed(
+  () => auth.isAdmin.value && (auth.currentOrg.value?.attendance.enabled ?? false),
+)
+
+watch(
+  [() => auth.currentOrg.value?.id, canReviewAttendance],
+  () => corrections.refreshPendingCount(canReviewAttendance.value),
+  { immediate: true },
+)
+
+function refreshBadges() {
+  refreshPendingJoinCount()
+  corrections.refreshPendingCount(canReviewAttendance.value)
+}
+
 onMounted(() => {
-  pendingJoinTimer = setInterval(refreshPendingJoinCount, 30_000)
+  badgeTimer = setInterval(refreshBadges, 30_000)
 })
 onBeforeUnmount(() => {
-  if (pendingJoinTimer) clearInterval(pendingJoinTimer)
+  if (badgeTimer) clearInterval(badgeTimer)
 })
 
 const navItems = computed<NavItem[]>(() => {
   const items: NavItem[] = [
     { to: '/checkin', label: '打卡看板' },
-    ...(auth.isAdmin.value && auth.currentOrg.value?.attendance.enabled
-      ? [{ to: '/attendance', label: '出勤表' }]
+    ...(canReviewAttendance.value
+      ? [{
+          to: '/attendance',
+          label: '出勤表',
+          children: [{
+            to: '/attendance/corrections',
+            label: '補打卡簽核',
+            badge: corrections.pendingCount.value || undefined,
+          }],
+        }]
       : []),
     {
       to: '/members',

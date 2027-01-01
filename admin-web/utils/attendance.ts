@@ -28,7 +28,7 @@ export function weekdayLabel(date: string): string {
  * A clock-out on a later date than `date` is marked, since shifts may cross
  * midnight.
  */
-export function clockTime(iso: string | undefined, date: string): string {
+export function clockTime(iso: string | null | undefined, date: string): string {
   if (!iso) return '—'
   const time = iso.slice(11, 16)
   return iso.slice(0, 10) === date ? time : `${time}（隔日）`
@@ -48,6 +48,8 @@ export function dayNotes(day: AttendanceDayDto): string[] {
   if (day.missing_clock_outs > 0) notes.push('缺下班卡')
   if (day.late_minutes > 0) notes.push(`遲到 ${day.late_minutes} 分`)
   if (day.early_leave_minutes > 0) notes.push(`早退 ${day.early_leave_minutes} 分`)
+  if (day.correction_conflict) notes.push('更正與打卡紀錄重疊，未套用')
+  if (day.corrected) notes.push('已更正')
   if (day.forced_clock_out) notes.push('管理員強制收班')
   if (day.in_progress) notes.push('上班中')
   if (day.calendar_name) notes.push(day.calendar_name)

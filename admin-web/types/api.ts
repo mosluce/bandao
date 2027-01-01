@@ -413,6 +413,9 @@ export interface AttendanceDayDto {
   forced_clock_out: boolean
   in_progress: boolean
   pending: boolean
+  corrected: boolean
+  /** An approved correction was left out because it overlaps other punches. */
+  correction_conflict: boolean
 }
 
 export interface AttendanceTotalsDto {
@@ -432,7 +435,30 @@ export interface AttendanceTotalsDto {
 export interface AttendanceRowDto {
   user: AttendanceUserDto
   totals: AttendanceTotalsDto
+  pending_corrections: number
   days: AttendanceDayDto[]
+}
+
+export type PunchCorrectionStatus = 'pending' | 'approved' | 'rejected' | 'withdrawn' | 'revoked'
+
+/** Times are Org-local with offset. */
+export interface PunchCorrectionDto {
+  id: string
+  date: string
+  target_event_id: string | null
+  recorded_clock_in: string | null
+  recorded_clock_out: string | null
+  clock_in: string
+  clock_out: string
+  reason: string
+  status: PunchCorrectionStatus
+  created_at: string
+  decided_at: string | null
+  decision_note: string | null
+  revoked_at: string | null
+  user: { id: string, display_name: string, account: string }
+  decided_by: string | null
+  revoked_by: string | null
 }
 
 export interface AttendanceSheetDto {

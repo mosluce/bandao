@@ -11,6 +11,7 @@ pub mod org_api_tokens;
 pub mod org_calendar_days;
 pub mod orgs;
 pub mod password_reset_tokens;
+pub mod punch_corrections;
 pub mod removed_memberships;
 pub mod slug_reservations;
 pub mod work_schedules;
@@ -24,7 +25,7 @@ use mongodb::{Client, Collection, Database, IndexModel};
 use crate::domain::{
     AppSession, AppUser, CheckinEvent, CheckinUserStatus, DashboardSession, DashboardUser,
     JoinRequest, LocationPing, Membership, Org, OrgApiToken, OrgCalendarDay, OrgSlugReservation,
-    PasswordResetToken, RemovedMembership, WorkScheduleVersion,
+    PasswordResetToken, PunchCorrection, RemovedMembership, WorkScheduleVersion,
 };
 use crate::error::ApiResult;
 
@@ -48,6 +49,7 @@ pub use org_api_tokens::OrgApiTokenRepository;
 pub use org_calendar_days::OrgCalendarDayRepository;
 pub use orgs::OrgRepository;
 pub use password_reset_tokens::PasswordResetTokenRepository;
+pub use punch_corrections::PunchCorrectionRepository;
 pub use removed_memberships::RemovedMembershipRepository;
 pub use slug_reservations::{OrgSlugReservationRepository, ReservationInsertError};
 pub use work_schedules::WorkScheduleRepository;
@@ -71,6 +73,7 @@ pub struct Db {
     pub password_reset_tokens: PasswordResetTokenRepository,
     pub work_schedules: WorkScheduleRepository,
     pub org_calendar_days: OrgCalendarDayRepository,
+    pub punch_corrections: PunchCorrectionRepository,
 }
 
 impl Db {
@@ -131,11 +134,55 @@ impl Db {
             org_calendar_days: OrgCalendarDayRepository::new(
                 database.collection::<OrgCalendarDay>("org_calendar_days"),
             ),
+            punch_corrections: PunchCorrectionRepository::new(
+                database.collection::<PunchCorrection>("punch_corrections"),
+            ),
             database,
         })
     }
 
     pub async fn ensure_indexes(&self) -> ApiResult<()> {
+        let corrections: Collection<PunchCorrection> =
+            self.database.collection("punch_corrections");
+        corrections
+            .create_indexes([
+                IndexModel::builder()
+                    .keys(doc! { "org_id": 1, "app_user_id": 1, "date": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .unique(true)
+                            .partial_filter_expression(doc! { "status": "pending" })
+                            .name("punch_corrections_pending_unique".to_string())
+                            .build(),
+                    )
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "org_id": 1, "status": 1, "_id": -1 })
+                    .options(
+                        IndexOptions::builder()
+                            .name("punch_corrections_org_status".to_string())
+                            .build(),
+                    )
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "org_id": 1, "date": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .name("punch_corrections_org_date".to_string())
+                            .build(),
+                    )
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "app_user_id": 1, "_id": -1 })
+                    .options(
+                        IndexOptions::builder()
+                            .name("punch_corrections_app_user".to_string())
+                            .build(),
+                    )
+                    .build(),
+            ])
+            .await?;
+
         let orgs: Collection<Org> = self.database.collection("orgs");
         orgs.create_index(
             IndexModel::builder()

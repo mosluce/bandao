@@ -2,12 +2,14 @@
 //! handlers, plus `PATCH /orgs/me/settings`. Both surfaces share the
 //! `CheckinEventDto` and `CheckinUserStatusDto` shapes.
 
+use bson::DateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
     AppUser, AppUserCheckinStatus, CheckinEvent, CheckinEventType, CheckinUserStatus,
     EventInitiatorKind, EventLocation, EventSource, GeoPoint, Org,
 };
+use crate::services::open_shift::OpenShiftRule;
 
 /// One hour in milliseconds — boundary for the skew-warning flag.
 pub const SKEW_WARNING_THRESHOLD_MS: i64 = 60 * 60 * 1000;
@@ -102,6 +104,11 @@ pub struct CheckinUserStatusDto {
     pub status: AppUserCheckinStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_shift_started_at: Option<String>,
+    /// When the open shift stops counting as on duty, so the app can switch
+    /// its buttons without connectivity. Only present while a shift is open
+    /// and the Org uses attendance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shift_expires_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_event: Option<CheckinEventDto>,
     /// Convenience flag for admin-web — same logic as on the event itself,
@@ -110,7 +117,15 @@ pub struct CheckinUserStatusDto {
 }
 
 impl CheckinUserStatusDto {
-    pub fn from_status(status: &CheckinUserStatus, last_event: Option<&CheckinEvent>) -> Self {
+    pub fn from_status(
+        rule: &OpenShiftRule,
+        status: CheckinUserStatus,
+        last_event: Option<&CheckinEvent>,
+    ) -> Self {
+        let status = rule.effective(status, DateTime::now());
+        let shift_expires_at = rule
+            .expires_at(&status)
+            .and_then(|d| d.try_to_rfc3339_string().ok());
         let dto_event = last_event.map(CheckinEventDto::from_event);
         let has_skew_warning = dto_event
             .as_ref()
@@ -122,6 +137,7 @@ impl CheckinUserStatusDto {
             current_shift_started_at: status
                 .current_shift_started_at
                 .and_then(|d| d.try_to_rfc3339_string().ok()),
+            shift_expires_at,
             last_event: dto_event,
             has_skew_warning,
         }

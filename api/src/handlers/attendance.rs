@@ -19,7 +19,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::auth::extractor::{RequireActiveOrg, RequireAdmin};
 use crate::domain::{
     AppUser, AppUserStatus, CalendarDayKind, CheckinEvent, FixedSchedule, HourMinute,
-    LateCountFrom, Org, OrgCalendarDay, WorkScheduleVersion,
+    LateCountFrom, Org, OrgCalendarDay, PunchCorrection, PunchCorrectionStatus,
+    WorkScheduleVersion,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::services::attendance::{
@@ -32,11 +33,11 @@ const EARLY_CLOCK_IN_MAX: u16 = 240;
 const EARLY_CLOCK_IN_DEFAULT: u16 = 120;
 const CALENDAR_NAME_MAX: usize = 60;
 
-fn invalid(message: impl Into<String>) -> ApiError {
+pub(crate) fn invalid(message: impl Into<String>) -> ApiError {
     ApiError::Validation(message.into())
 }
 
-fn parse_date(raw: &str) -> ApiResult<NaiveDate> {
+pub(crate) fn parse_date(raw: &str) -> ApiResult<NaiveDate> {
     // Stored dates are compared as strings, so only the zero-padded four-digit
     // form may get through; chrono alone also accepts looser spellings.
     raw.parse::<NaiveDate>()
@@ -46,11 +47,15 @@ fn parse_date(raw: &str) -> ApiResult<NaiveDate> {
 }
 
 /// Load the caller's Org, refusing while attendance is switched off.
-async fn enabled_org(state: &AppState, active: &RequireActiveOrg) -> ApiResult<Org> {
+pub(crate) async fn enabled_org(state: &AppState, active: &RequireActiveOrg) -> ApiResult<Org> {
+    enabled_org_by_id(state, active.org_id).await
+}
+
+pub(crate) async fn enabled_org_by_id(state: &AppState, org_id: ObjectId) -> ApiResult<Org> {
     let org = state
         .db
         .orgs
-        .find_by_id(active.org_id)
+        .find_by_id(org_id)
         .await?
         .ok_or(ApiError::NotFound)?;
     if !org.attendance_enabled() {
@@ -410,6 +415,8 @@ pub struct SheetQuery {
 pub struct SheetRowDto {
     pub user: AttendanceUserDto,
     pub totals: AttendanceTotals,
+    /// Correction requests for the month still awaiting a decision.
+    pub pending_corrections: u32,
     pub days: Vec<AttendanceDay>,
 }
 
@@ -423,12 +430,13 @@ pub struct SheetDto {
     pub rows: Vec<SheetRowDto>,
 }
 
+pub(crate) fn org_tz(org: &Org) -> ApiResult<Tz> {
+    org.timezone.parse().map_err(|_| ApiError::InvalidTimezone)
+}
+
 async fn load_sheet(state: &AppState, org: &Org, raw_month: &str) -> ApiResult<SheetDto> {
     let month = Month::parse(raw_month).ok_or_else(|| invalid("month must be YYYY-MM"))?;
-    let tz: Tz = org
-        .timezone
-        .parse()
-        .map_err(|_| ApiError::InvalidTimezone)?;
+    let tz = org_tz(org)?;
     let now = DateTime::now();
 
     let range_start = attendance::local_midnight(tz, month.first);
@@ -460,6 +468,22 @@ async fn load_sheet(state: &AppState, org: &Org, raw_month: &str) -> ApiResult<S
             .push(event);
     }
 
+    // Same reach as the events: a shift just past month end can still clash
+    // with one from the last day.
+    let lookahead = month.last + chrono::Days::new(LOOKAHEAD_HOURS as u64 / 24);
+    let corrections = state
+        .db
+        .punch_corrections
+        .list_live_in_range(org.id, None, month.first, lookahead)
+        .await?;
+    let mut corrections_by_user: HashMap<ObjectId, Vec<&PunchCorrection>> = HashMap::new();
+    for correction in &corrections {
+        corrections_by_user
+            .entry(correction.app_user_id)
+            .or_default()
+            .push(correction);
+    }
+
     let ctx = MonthContext {
         month,
         tz,
@@ -471,10 +495,18 @@ async fn load_sheet(state: &AppState, org: &Org, raw_month: &str) -> ApiResult<S
         .iter()
         .filter_map(|user| {
             let events = events_by_user.get(&user.id).map_or(&[][..], Vec::as_slice);
-            let result = attendance::evaluate_month(&ctx, user, events);
+            let corrections = corrections_by_user
+                .get(&user.id)
+                .map_or(&[][..], Vec::as_slice);
+            let result = attendance::evaluate_month(&ctx, user, events, corrections);
+            let pending = corrections
+                .iter()
+                .filter(|c| c.status == PunchCorrectionStatus::Pending && c.date <= month.last)
+                .count();
             (user.status == AppUserStatus::Active || result.has_shifts()).then(|| SheetRowDto {
                 user: user.into(),
                 totals: result.totals,
+                pending_corrections: pending as u32,
                 days: result.days,
             })
         })
@@ -483,9 +515,7 @@ async fn load_sheet(state: &AppState, org: &Org, raw_month: &str) -> ApiResult<S
     Ok(SheetDto {
         month: raw_month.to_string(),
         timezone: org.timezone.clone(),
-        generated_at: attendance::local_datetime(tz, now.timestamp_millis().div_euclid(60_000))
-            .format("%Y-%m-%dT%H:%M:%S%:z")
-            .to_string(),
+        generated_at: attendance::format_local(tz, now),
         has_org_schedule: versions.iter().any(|v| v.app_user_id.is_none()),
         rows,
     })
@@ -533,7 +563,7 @@ pub async fn export_sheet(
         })
 }
 
-const SUMMARY_HEADERS: [&str; 13] = [
+const SUMMARY_HEADERS: [&str; 14] = [
     "姓名",
     "帳號",
     "應出勤天數",
@@ -547,6 +577,7 @@ const SUMMARY_HEADERS: [&str; 13] = [
     "早退分鐘",
     "缺下班卡",
     "無打卡紀錄天數",
+    "待簽核補打卡",
 ];
 
 const DETAIL_HEADERS: [&str; 12] = [
@@ -585,6 +616,8 @@ fn day_notes(day: &AttendanceDay) -> String {
     for (applies, label) in [
         (day.no_record, "無打卡紀錄"),
         (day.missing_clock_outs > 0, "缺下班卡"),
+        (day.corrected, "已更正"),
+        (day.correction_conflict, "更正與打卡紀錄重疊，未套用"),
         (day.forced_clock_out, "管理員強制收班"),
         (day.in_progress, "上班中"),
         (day.pending && day.kind == DayKind::Workday, "尚未結束"),
@@ -645,6 +678,7 @@ fn build_xlsx(sheet: &SheetDto) -> Result<Vec<u8>, XlsxError> {
             t.early_leave_minutes,
             i64::from(t.missing_clock_outs),
             i64::from(t.no_record_days),
+            i64::from(row.pending_corrections),
         ]
         .into_iter()
         .enumerate()

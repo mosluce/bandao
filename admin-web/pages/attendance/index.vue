@@ -65,6 +65,10 @@ function toggle(id: string) {
   openUserId.value = openUserId.value === id ? null : id
 }
 
+const pendingCorrections = computed(
+  () => sheet.value?.rows.reduce((sum, row) => sum + row.pending_corrections, 0) ?? 0,
+)
+
 const COLUMNS: { label: string, value: (t: AttendanceTotalsDto) => string }[] = [
   { label: '出勤／應出勤', value: t => `${t.attended_days}／${t.scheduled_days} 天` },
   { label: '實際工時', value: t => formatMinutes(t.worked_minutes) },
@@ -151,6 +155,17 @@ else await navigateTo('/')
           class="text-sm text-slate-500"
         >
           載入中…
+        </p>
+
+        <p
+          v-if="pendingCorrections > 0"
+          class="rounded-md border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700"
+        >
+          這個月份有 {{ pendingCorrections }} 筆補打卡申請待簽核，核准後數字會改變。
+          <NuxtLink
+            to="/attendance/corrections"
+            class="font-medium text-slate-900 underline"
+          >前往簽核</NuxtLink>
         </p>
 
         <section

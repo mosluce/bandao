@@ -105,6 +105,10 @@ pub enum ApiError {
     /// `/attendance/*` was called while `settings.attendance.enabled` is off.
     #[error("attendance is disabled for this org")]
     AttendanceDisabled,
+    /// A punch correction clashes with other shifts or corrections, or is no
+    /// longer in the status the action needs.
+    #[error("the correction conflicts with existing records")]
+    CorrectionConflict,
     /// Export endpoint's `from` / `to` query violates one of:
     /// both required, `to >= from`, span ≤ 90 days, `from ≥ now - 90 days`.
     #[error("invalid time range")]
@@ -216,6 +220,7 @@ impl ApiError {
                 (StatusCode::FORBIDDEN, "LOCATION_TRACKING_DISABLED")
             }
             ApiError::AttendanceDisabled => (StatusCode::FORBIDDEN, "ATTENDANCE_DISABLED"),
+            ApiError::CorrectionConflict => (StatusCode::CONFLICT, "CORRECTION_CONFLICT"),
             ApiError::InvalidRange => (StatusCode::BAD_REQUEST, "INVALID_RANGE"),
             ApiError::InvalidBatch => (StatusCode::BAD_REQUEST, "INVALID_BATCH"),
             ApiError::JoinRequestPending => (StatusCode::CONFLICT, "JOIN_REQUEST_PENDING"),

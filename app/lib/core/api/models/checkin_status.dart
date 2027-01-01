@@ -41,6 +41,7 @@ class CheckinUserStatusDto {
     required this.appUserId,
     required this.status,
     this.currentShiftStartedAt,
+    this.shiftExpiresAt,
     this.lastEvent,
     required this.hasSkewWarning,
   });
@@ -48,6 +49,10 @@ class CheckinUserStatusDto {
   final String appUserId;
   final AppUserCheckinStatus status;
   final String? currentShiftStartedAt;
+
+  /// When the open shift stops counting as on duty. Absent while off duty,
+  /// when the Org does not use attendance, or from an older server.
+  final String? shiftExpiresAt;
   final CheckinEventDto? lastEvent;
   final bool hasSkewWarning;
 
@@ -56,6 +61,7 @@ class CheckinUserStatusDto {
         appUserId: json['app_user_id'] as String,
         status: AppUserCheckinStatus.fromJson(json['status'] as String),
         currentShiftStartedAt: json['current_shift_started_at'] as String?,
+        shiftExpiresAt: json['shift_expires_at'] as String?,
         lastEvent: json['last_event'] == null
             ? null
             : CheckinEventDto.fromJson(
@@ -69,6 +75,7 @@ class CheckinUserStatusDto {
         'status': status.toJson(),
         if (currentShiftStartedAt != null)
           'current_shift_started_at': currentShiftStartedAt,
+        if (shiftExpiresAt != null) 'shift_expires_at': shiftExpiresAt,
         if (lastEvent != null) 'last_event': lastEvent!.toJson(),
         'has_skew_warning': hasSkewWarning,
       };
@@ -77,6 +84,7 @@ class CheckinUserStatusDto {
     String? appUserId,
     AppUserCheckinStatus? status,
     String? currentShiftStartedAt,
+    String? shiftExpiresAt,
     CheckinEventDto? lastEvent,
     bool? hasSkewWarning,
   }) =>
@@ -85,6 +93,7 @@ class CheckinUserStatusDto {
         status: status ?? this.status,
         currentShiftStartedAt:
             currentShiftStartedAt ?? this.currentShiftStartedAt,
+        shiftExpiresAt: shiftExpiresAt ?? this.shiftExpiresAt,
         lastEvent: lastEvent ?? this.lastEvent,
         hasSkewWarning: hasSkewWarning ?? this.hasSkewWarning,
       );
@@ -96,6 +105,7 @@ class CheckinUserStatusDto {
         other.appUserId == appUserId &&
         other.status == status &&
         other.currentShiftStartedAt == currentShiftStartedAt &&
+        other.shiftExpiresAt == shiftExpiresAt &&
         other.lastEvent == lastEvent &&
         other.hasSkewWarning == hasSkewWarning;
   }
@@ -105,6 +115,7 @@ class CheckinUserStatusDto {
         appUserId,
         status,
         currentShiftStartedAt,
+        shiftExpiresAt,
         lastEvent,
         hasSkewWarning,
       );

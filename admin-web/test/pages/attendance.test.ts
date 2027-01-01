@@ -27,6 +27,8 @@ const { navigateToMock, api, updateSettings } = vi.hoisted(() => ({
 
 const isAdmin = ref(true)
 const enabled = ref(true)
+const pendingCount = ref(0)
+const refreshPendingCount = vi.fn(async () => {})
 const fakeAuth = {
   currentOrg: computed(() => ({
     id: 'o1',
@@ -48,6 +50,7 @@ mockNuxtImport('useAuth', () => () => fakeAuth)
 mockNuxtImport('useAttendance', () => () => api)
 mockNuxtImport('useOrgSettings', () => () => ({ update: updateSettings }))
 mockNuxtImport('useJoinRequests', () => () => ({ countOrgPending: async () => 0 }))
+mockNuxtImport('usePunchCorrections', () => () => ({ pendingCount, refreshPendingCount }))
 
 const schedule: FixedSchedule = {
   weekdays: [1, 2, 3, 4, 5],
@@ -87,6 +90,7 @@ function sheet(overrides: Partial<AttendanceSheetDto> = {}): AttendanceSheetDto 
         missing_clock_outs: 0,
         no_record_days: 21,
       },
+      pending_corrections: 0,
       days: [{
         date: '2026-01-05',
         kind: 'workday',
@@ -102,6 +106,8 @@ function sheet(overrides: Partial<AttendanceSheetDto> = {}): AttendanceSheetDto 
         forced_clock_out: false,
         in_progress: false,
         pending: false,
+        corrected: false,
+        correction_conflict: false,
       }],
     }],
     ...overrides,
@@ -112,6 +118,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   isAdmin.value = true
   enabled.value = true
+  pendingCount.value = 0
   api.sheet.mockResolvedValue(sheet())
   api.listSchedules.mockResolvedValue([])
   api.listCalendar.mockResolvedValue([])
@@ -131,6 +138,20 @@ describe('/attendance', () => {
     await page.find('button[aria-expanded]').trigger('click')
     expect(page.text()).toContain('01:00（隔日）')
     expect(page.text()).toContain('遲到 7 分')
+  })
+
+  it('marks corrected days and links to pending requests', async () => {
+    const data = sheet()
+    data.rows[0]!.pending_corrections = 2
+    data.rows[0]!.days[0]!.corrected = true
+    data.rows[0]!.days[0]!.correction_conflict = true
+    api.sheet.mockResolvedValue(data)
+    const page = await mountSuspended(AttendancePage)
+    expect(page.text()).toContain('2 筆補打卡申請待簽核')
+    expect(page.find('a[href="/attendance/corrections"]').exists()).toBe(true)
+    await page.find('button[aria-expanded]').trigger('click')
+    expect(page.text()).toContain('已更正')
+    expect(page.text()).toContain('更正與打卡紀錄重疊，未套用')
   })
 
   it('prompts for a schedule on first use', async () => {
@@ -213,13 +234,21 @@ describe('navigation', () => {
   }
 
   it('shows the sheet right after the board once enabled', async () => {
-    expect((await links()).slice(0, 2)).toEqual(['打卡看板', '出勤表'])
+    expect((await links()).slice(0, 3)).toEqual(['打卡看板', '出勤表', '補打卡簽核'])
+    expect(refreshPendingCount).toHaveBeenCalledWith(true)
+  })
+
+  it('badges pending corrections', async () => {
+    pendingCount.value = 3
+    expect(await links()).toContain('補打卡簽核 3')
   })
 
   it('keeps settings reachable while disabled', async () => {
     enabled.value = false
     const labels = await links()
     expect(labels).not.toContain('出勤表')
+    expect(labels).not.toContain('補打卡簽核')
+    expect(refreshPendingCount).toHaveBeenCalledWith(false)
     expect(labels).toContain('出勤設定')
   })
 
@@ -227,6 +256,7 @@ describe('navigation', () => {
     isAdmin.value = false
     const labels = await links()
     expect(labels).not.toContain('出勤表')
+    expect(labels).not.toContain('補打卡簽核')
     expect(labels).not.toContain('出勤設定')
   })
 })

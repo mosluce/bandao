@@ -10,7 +10,8 @@
 //!    that never had a status row inserted (older bootstraps, manual
 //!    fixtures) shouldn't be locked out of clock-in.
 //! 3. State-machine: reject unsupported `(prior, event)` with
-//!    `INVALID_TRANSITION` and DO NOT touch the DB.
+//!    `INVALID_TRANSITION` and DO NOT touch the DB. `clock_in` is also
+//!    accepted on an open shift past its cutoff (`services::open_shift`).
 //! 4. Transfer-toggle: reject `transfer_*` when `Org.settings.checkin.transfer_enabled == false`.
 //! 5. Ordering: reject `client <= last_event.client` (per-AppUser only,
 //!    first event always passes).
@@ -33,7 +34,7 @@ use crate::auth::app_extractor::RequireAppUser;
 use crate::db::CheckinStatusInsertError;
 use crate::domain::{
     AppUserCheckinStatus, CheckinEvent, CheckinEventType, CheckinUserStatus, EventInitiatorKind,
-    EventLocation, EventSource, GeoPoint,
+    EventLocation, EventSource, GeoPoint, Org,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::handlers::checkin_dto::{
@@ -41,6 +42,7 @@ use crate::handlers::checkin_dto::{
     SubmitCheckinEventResponse,
 };
 use crate::handlers::range::parse_optional_range;
+use crate::services::open_shift::OpenShiftRule;
 use crate::state::AppState;
 
 const MANUAL_LABEL_MIN: usize = 1;
@@ -76,27 +78,29 @@ pub async fn submit_event(
     let event_type = req.event_type;
     let prior_status = status_row.status;
 
-    // 3) State-machine.
+    let org = load_org(&state, &ctx).await?;
+    let rule = OpenShiftRule::load(&state.db, &org).await?;
+
+    // 3) State-machine. A forgotten clock-out must not block the next day, so
+    // clocking in on an expired shift counts as starting from off_duty. Judged
+    // at client time: offline punches may arrive long after the cutoff.
+    let from_status = if event_type == CheckinEventType::ClockIn
+        && rule.is_expired(&status_row, occurred_at_client)
+    {
+        AppUserCheckinStatus::OffDuty
+    } else {
+        prior_status
+    };
     let new_status = event_type
-        .next_status(prior_status)
+        .next_status(from_status)
         .ok_or(ApiError::InvalidTransition {
             from: prior_status,
             attempted: event_type,
         })?;
 
-    // 4) Transfer toggle. clock_in/clock_out are unaffected. Read the Org
-    // fresh — admin may have flipped the toggle between the AppUser's
-    // last event and this one.
-    if event_type.is_transfer() {
-        let org = state
-            .db
-            .orgs
-            .find_by_id(ctx.org_id)
-            .await?
-            .ok_or(ApiError::Unauthorized)?;
-        if !org.checkin_transfer_enabled() {
-            return Err(ApiError::TransferDisabled);
-        }
+    // 4) Transfer toggle. clock_in/clock_out are unaffected.
+    if event_type.is_transfer() && !org.checkin_transfer_enabled() {
+        return Err(ApiError::TransferDisabled);
     }
 
     // 5) Ordering check.
@@ -142,13 +146,14 @@ pub async fn submit_event(
         )
         .await?;
 
-    let new_started_at = next_shift_started_at(prior_status, new_status, occurred_at_client);
+    let new_started_at = next_shift_started_at(from_status, new_status, occurred_at_client);
     let updated = state
         .db
         .checkin_user_status
         .update_to(
             ctx.app_user_id,
             prior_status,
+            status_row.last_event_id,
             new_status,
             new_started_at,
             event.id,
@@ -173,7 +178,7 @@ pub async fn submit_event(
     };
 
     let event_dto = CheckinEventDto::from_event(&event);
-    let status_dto = CheckinUserStatusDto::from_status(&updated_status, Some(&event));
+    let status_dto = CheckinUserStatusDto::from_status(&rule, updated_status, Some(&event));
     Ok((
         StatusCode::CREATED,
         Json(SubmitCheckinEventResponse {
@@ -193,8 +198,11 @@ pub async fn status(
         Some(id) => state.db.checkin_events.find_by_id(id).await?,
         None => None,
     };
+    let org = load_org(&state, &ctx).await?;
+    let rule = OpenShiftRule::load(&state.db, &org).await?;
     Ok(Json(CheckinUserStatusDto::from_status(
-        &status_row,
+        &rule,
+        status_row,
         last_event.as_ref(),
     )))
 }
@@ -220,6 +228,18 @@ pub async fn list_events(
     Ok(Json(
         events.iter().map(CheckinEventDto::from_event).collect(),
     ))
+}
+
+async fn load_org(
+    state: &AppState,
+    ctx: &crate::auth::app_extractor::AppAuthContext,
+) -> ApiResult<Org> {
+    state
+        .db
+        .orgs
+        .find_by_id(ctx.org_id)
+        .await?
+        .ok_or(ApiError::Unauthorized)
 }
 
 /// Guarantee a `checkin_user_status` row exists for the AppUser. Brand-new
